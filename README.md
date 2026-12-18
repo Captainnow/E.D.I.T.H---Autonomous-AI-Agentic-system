@@ -1,6 +1,7 @@
 <div align="center">
 
-<img src="assets/edith-banner.png" alt="EDITH: the glowing red neural orb next to the word EDITH" width="820">
+<img width="1280" height="400" alt="edith-banner" src="https://github.com/user-attachments/assets/9384ea80-a938-4a93-850b-81974e778f21" />
+
 
 # E.D.I.T.H — Autonomous AI Agentic System
 
