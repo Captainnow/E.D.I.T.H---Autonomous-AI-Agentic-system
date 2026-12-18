@@ -22,8 +22,8 @@ your machine and the frontend connects via `localhost`.
 ### One-command setup
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 ./scripts/quickstart.sh
 ```
 
@@ -42,8 +42,8 @@ If you prefer to run each step yourself:
 === "Step 1: Clone and install"
 
     ```bash
-    git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-    cd EDITH
+    git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+    cd E.D.I.T.H---Autonomous-AI-Agentic-system
     uv sync --extra desktop
     uv run maturin develop -m rust/crates/edith-python/Cargo.toml
     cd frontend && npm install && cd ..
@@ -88,8 +88,8 @@ processing happens on your local machine — the app connects to the backend you
 **Step 1.** Start the backend (same as Browser App):
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 ./scripts/quickstart.sh
 ```
 
@@ -97,12 +97,12 @@ cd EDITH
 
 | Platform | Download |
 |----------|----------|
-| macOS (Universal) | [:material-download: **EDITH.dmg**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_universal.dmg) |
-| Windows (x64) | [:material-download: **EDITH-setup.exe**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x64-setup.exe) |
-| Windows (ARM64) | [:material-download: **EDITH-arm64-setup.exe**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_arm64-setup.exe) |
-| Linux (DEB) | [:material-download: **EDITH.deb**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_amd64.deb) |
-| Linux (RPM) | [:material-download: **EDITH.rpm**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x86_64.rpm) |
-| Linux (AppImage) | [:material-download: **EDITH.AppImage**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_amd64.AppImage) |
+| macOS (Universal) | [:material-download: **EDITH.dmg**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_universal.dmg) |
+| Windows (x64) | [:material-download: **EDITH-setup.exe**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x64-setup.exe) |
+| Windows (ARM64) | [:material-download: **EDITH-arm64-setup.exe**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_arm64-setup.exe) |
+| Linux (DEB) | [:material-download: **EDITH.deb**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_amd64.deb) |
+| Linux (RPM) | [:material-download: **EDITH.rpm**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x86_64.rpm) |
+| Linux (AppImage) | [:material-download: **EDITH.AppImage**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_amd64.AppImage) |
 
 The app connects to `http://localhost:8000` automatically.
 
@@ -114,13 +114,13 @@ The app connects to `http://localhost:8000` automatically.
     This is normal for open-source apps distributed outside the App Store.
 
 !!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/YOUR-GITHUB-USER/EDITH/releases) page.
+    Browse all versions on the [GitHub Releases](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases) page.
 
 ### Build from source
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH/frontend
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system/frontend
 npm install
 npm run tauri build
 ```
@@ -137,8 +137,8 @@ programmatically. Every feature is accessible from the terminal.
 ### Install
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 uv sync
 uv run maturin develop -m rust/crates/edith-python/Cargo.toml
 ```
@@ -181,8 +181,8 @@ For programmatic access, the `EDITH` class provides a high-level sync API.
 ### Install
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 uv sync
 uv run maturin develop -m rust/crates/edith-python/Cargo.toml
 ```

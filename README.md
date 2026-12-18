@@ -2,9 +2,11 @@
 
 <img src="assets/edith-banner.png" alt="EDITH: the glowing red neural orb next to the word EDITH" width="820">
 
-# Talk to your PC. It answers. Then it does the work.
+# E.D.I.T.H — Autonomous AI Agentic System
 
-### One free, open-source Windows app: a full voice assistant **and** Pilot, an AI that drives your PC by voice. A free alternative to OpenAI's Skydive.
+### Talk to your PC. It answers. Then it does the work.
+
+One free, open-source Windows app: a full voice assistant **and** Pilot, an AI that drives your PC by voice. A free alternative to OpenAI's Skydive.
 
 | 🎙️ **Ask it anything** | 🖱️ **Let it take the mouse** |
 | :---: | :---: |
@@ -132,7 +134,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 ## How it fits together
 
 ```
- you ──voice──▶ orb / HUD ──▶ EDITH server (127.0.0.1:8000)
+ you ──voice──▶ E.D.I.T.H HUD ──▶ EDITH server (127.0.0.1:8000)
                                    │
                                    ├──▶ OmniRoute (127.0.0.1:20128) ──▶ NVIDIA Nemotron (free)
                                    │                                 └─▶ OpenRouter :free models
@@ -143,7 +145,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 
 | | |
 |---|---|
-| OS | Windows 10/11 for the desktop orb, Pilot and PC control. The server, CLI and HUD also run on macOS/Linux. |
+| OS | Windows 10/11 for the desktop app, Pilot and PC control. The server, CLI and HUD also run on macOS/Linux. |
 | Python | 3.11 – 3.13 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Python package manager |
 | [Node.js](https://nodejs.org) 22+ | HUD frontend + OmniRoute |
@@ -319,7 +321,7 @@ Then open **http://localhost:5173/edith**.
 
 | Symptom | Fix |
 |---|---|
-| Orb doesn't react to "EDITH" | A HUD tab is listening (see the note above), or the wrong mic is picked. Check `~/.edith/desktop.log` for `Listening on …` and `Wake check:` lines. |
+| EDITH doesn't react to "EDITH" | A HUD tab is listening (see the note above), the HUD interface isn't open, or the wrong mic is picked. Check `~/.edith/desktop.log` for `Listening on …` and `Wake check:` lines. |
 | "Network error" opening the HUD | Vite listens on `localhost` (IPv6 on some PCs). Use `http://localhost:5173`, not `127.0.0.1`. |
 | Empty replies from Nemotron | Leave `OMNIROUTE_REASONING` unset (default `none`). Reasoning mode spends the whole reply on hidden thinking. |
 | Provider keys "expired" after restart | Set a fixed `STORAGE_ENCRYPTION_KEY` in `~/.omniroute/.env` and re-enter the keys once. |
@@ -327,7 +329,7 @@ Then open **http://localhost:5173/edith**.
 | `edith gui` won't start after an update | Close any open `edith chat` window (it locks `edith.exe`) and run `uv sync` again. |
 | "Pilot mode needs desktop control" | Pilot runs on Windows only, and needs `EDITH_DISABLE_DESKTOP_CONTROL` unset. |
 
-Logs: `~/.edith/desktop.log` (orb) and `~/.edith/server.log` (server).
+Logs: `~/.edith/desktop.log` (desktop app) and `~/.edith/server.log` (server).
 
 </details>
 
@@ -348,7 +350,7 @@ Logs: `~/.edith/desktop.log` (orb) and `~/.edith/server.log` (server).
 
 **Does it need a GPU?** No. Speech-to-text runs on the CPU. A 4 GB GPU makes the local fallback model faster.
 
-**Why "EDITH"?** A villain-red take on the personal assistant. The `openjarvis` import name is kept so upstream updates still merge cleanly.
+**Why "EDITH"?** Named after Tony Stark's tactical assistant—*Even Dead, I'm The Hero*—an autonomous AI agentic system that runs locally on your PC under the `edith` package.
 
 ---
 
@@ -366,7 +368,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **Pilot on macOS/Linux**, m
 - [x] Pilot mode: EDITH drives your Windows PC
 - [ ] One-click Windows installer
 - [ ] Pilot on macOS and Linux
-- [ ] macOS + Linux desktop orb
+- [ ] macOS + Linux desktop app
 - [ ] Custom wake words from the settings drawer
 - [ ] More free providers in the default OmniRoute combo
 

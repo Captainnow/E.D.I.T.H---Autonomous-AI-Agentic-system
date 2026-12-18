@@ -1,12 +1,12 @@
-site_name: EDITH
-site_url: https://YOUR-GITHUB-USER.github.io/EDITH/
-site_description: Personal AI, On Personal Devices
-site_author: EDITH Contributors
-repo_url: https://github.com/YOUR-GITHUB-USER/EDITH
-repo_name: YOUR-GITHUB-USER/EDITH
+site_name: E.D.I.T.H
+site_url: https://Captainnow.github.io/E.D.I.T.H---Autonomous-AI-Agentic-system/
+site_description: E.D.I.T.H — Autonomous AI Agentic System
+site_author: Karthikeyan
+repo_url: https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system
+repo_name: Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system
 edit_uri: edit/main/docs/
 
-copyright: Copyright &copy; 2026 EDITH Contributors
+copyright: Copyright &copy; 2026 Karthikeyan
 
 theme:
   name: material
@@ -139,7 +139,7 @@ extra:
     index_name: ""   # e.g. "openjarvis"
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/YOUR-GITHUB-USER/EDITH
+      link: https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system
 
 nav:
   - Home: index.md

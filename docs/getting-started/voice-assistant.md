@@ -7,7 +7,7 @@ search:
 
 # PC Voice Assistant & Agent-Driven Setup
 
-This guide provides the official, self-contained setup path for running EDITH's PC voice assistant (desktop orb, wake word, speech-to-text, text-to-speech, and HUD). Every step uses non-interactive commands so both developers and automated setup agents can execute them directly from this repository without relying on third-party setup guides.
+This guide provides the official, self-contained setup path for running EDITH's PC voice assistant (desktop tray app, wake word, speech-to-text, text-to-speech, and HUD). Every step uses non-interactive commands so both developers and automated setup agents can execute them directly from this repository without relying on third-party setup guides.
 
 ---
 
@@ -15,7 +15,7 @@ This guide provides the official, self-contained setup path for running EDITH's 
 
 | Component | Requirement | Notes |
 |---|---|---|
-| OS | Windows 10/11 (full orb + PC tools), macOS, or Linux | Server, CLI, and browser HUD run on all three OSes |
+| OS | Windows 10/11 (full desktop app + PC tools), macOS, or Linux | Server, CLI, and browser HUD run on all three OSes |
 | Python | 3.11 – 3.13 | Python 3.14 is unsupported (`requires-python = ">=3.11,<3.14"`) |
 | `uv` | Latest | Python package and virtual-environment manager |
 | Node.js | 22+ | Required for the HUD frontend (and optional OmniRoute) |
@@ -27,8 +27,8 @@ This guide provides the official, self-contained setup path for running EDITH's 
 ## 1. Clone the repository
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 ```
 
 ---
@@ -121,7 +121,7 @@ curl -fsS http://127.0.0.1:8000/health
 
 ## 6. Launch the voice assistant
 
-- **Windows desktop orb + tray + HUD**:
+- **Windows desktop tray + HUD**:
 
   ```powershell
   .venv\Scripts\pythonw.exe -m edith.edith_desktop --open

@@ -1,6 +1,6 @@
 # Render Blueprint for the EDITH FastAPI server.
 # Deploys src/edith/server/app.py via deploy/docker/Dockerfile.
-# Apply at: https://dashboard.render.com/blueprint/new?repo=https://github.com/YOUR-GITHUB-USER/EDITH
+# Apply at: https://dashboard.render.com/blueprint/new?repo=https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system
 services:
   - type: web
     name: openjarvis-server

@@ -43,8 +43,8 @@ EDITH is that stack. It is a framework for local-first personal AI, built around
     Run the full chat UI locally with one script:
 
     ```bash
-    git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-    cd EDITH
+    git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+    cd E.D.I.T.H---Autonomous-AI-Agentic-system
     ./scripts/quickstart.sh
     ```
 
@@ -61,16 +61,16 @@ EDITH is that stack. It is a framework for local-first personal AI, built around
     **Step 1.** Start the backend:
 
     ```bash
-    git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-    cd EDITH
+    git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+    cd E.D.I.T.H---Autonomous-AI-Agentic-system
     ./scripts/quickstart.sh
     ```
 
     **Step 2.** Download and open the desktop app:
 
-    [Download for macOS](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_universal.dmg){ .md-button .md-button--primary }
+    [Download for macOS](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_universal.dmg){ .md-button .md-button--primary }
 
-    Also available for [Windows](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x64-setup.exe), [Linux (DEB)](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_amd64.deb), and [Linux (RPM)](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x86_64.rpm). See the [Downloads](downloads.md) page for details.
+    Also available for [Windows](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x64-setup.exe), [Linux (DEB)](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_amd64.deb), and [Linux (RPM)](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x86_64.rpm). See the [Downloads](downloads.md) page for details.
 
     The app connects to `http://localhost:8000` automatically.
 

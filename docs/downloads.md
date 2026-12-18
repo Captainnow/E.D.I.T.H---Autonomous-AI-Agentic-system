@@ -17,7 +17,7 @@ processing happens on your local machine — the app connects to the backend you
 !!! info "Backend required"
     Start the backend before opening the desktop app. The quickstart script handles everything:
     ```bash
-    git clone https://github.com/YOUR-GITHUB-USER/EDITH.git && cd EDITH
+    git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git && cd E.D.I.T.H---Autonomous-AI-Agentic-system
     ./scripts/quickstart.sh
     ```
 
@@ -25,15 +25,15 @@ processing happens on your local machine — the app connects to the backend you
 
 | Platform | Download | Notes |
 |----------|----------|-------|
-| macOS (Universal) | [:material-download: **EDITH.dmg**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_universal.dmg) | Apple Silicon + Intel |
-| Windows (x64) | [:material-download: **EDITH-setup.exe**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x64-setup.exe) | Windows 10+ |
-| Windows (ARM64) | [:material-download: **EDITH-arm64-setup.exe**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_arm64-setup.exe) | Windows 11 on ARM |
-| Linux (DEB) | [:material-download: **EDITH.deb**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_amd64.deb) | Ubuntu, Debian |
-| Linux (RPM) | [:material-download: **EDITH.rpm**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_x86_64.rpm) | Fedora, RHEL |
-| Linux (AppImage) | [:material-download: **EDITH.AppImage**](https://github.com/YOUR-GITHUB-USER/EDITH/releases/latest/download/Edith_amd64.AppImage) | Any distro |
+| macOS (Universal) | [:material-download: **EDITH.dmg**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_universal.dmg) | Apple Silicon + Intel |
+| Windows (x64) | [:material-download: **EDITH-setup.exe**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x64-setup.exe) | Windows 10+ |
+| Windows (ARM64) | [:material-download: **EDITH-arm64-setup.exe**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_arm64-setup.exe) | Windows 11 on ARM |
+| Linux (DEB) | [:material-download: **EDITH.deb**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_amd64.deb) | Ubuntu, Debian |
+| Linux (RPM) | [:material-download: **EDITH.rpm**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_x86_64.rpm) | Fedora, RHEL |
+| Linux (AppImage) | [:material-download: **EDITH.AppImage**](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases/latest/download/Edith_amd64.AppImage) | Any distro |
 
 !!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/YOUR-GITHUB-USER/EDITH/releases) page.
+    Browse all versions on the [GitHub Releases](https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system/releases) page.
 
 ### macOS: "app is damaged" fix
 
@@ -70,8 +70,8 @@ The backend (Ollama, Python API server, inference) runs separately on your machi
 ### Build from source
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH/frontend
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system/frontend
 npm install
 npm run tauri build
 ```
@@ -88,8 +88,8 @@ your machine and the frontend connects via `localhost`.
 ### One-command setup
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 ./scripts/quickstart.sh
 ```
 
@@ -108,8 +108,8 @@ If you prefer to run each step yourself:
 === "Step 1: Clone and install"
 
     ```bash
-    git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-    cd EDITH
+    git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+    cd E.D.I.T.H---Autonomous-AI-Agentic-system
     uv sync --extra desktop
     cd frontend && npm install && cd ..
     ```
@@ -155,8 +155,8 @@ programmatically. Every feature is accessible from the terminal.
 ### Install
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 uv sync
 ```
 
@@ -203,8 +203,8 @@ For programmatic access, the `EDITH` class provides a high-level sync API.
 ### Install
 
 ```bash
-git clone https://github.com/YOUR-GITHUB-USER/EDITH.git
-cd EDITH
+git clone https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system.git
+cd E.D.I.T.H---Autonomous-AI-Agentic-system
 uv sync
 ```
 
