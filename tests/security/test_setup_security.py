@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import edith.security.scanner as scanner_module
-from edith.core.config import CapabilitiesConfig, SecurityConfig, EdithConfig
+from edith.core.config import CapabilitiesConfig, EdithConfig, SecurityConfig
 from edith.core.events import EventBus
 from edith.security import SecurityContext, setup_security
 

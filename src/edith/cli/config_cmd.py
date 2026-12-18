@@ -281,7 +281,7 @@ def show_path() -> None:
     """Print the resolved EDITH directories (home, config, cache).
 
     All EDITH state lives under a single root, resolved in priority
-    order: ``$OPENJARVIS_HOME`` > ``$XDG_DATA_HOME/openjarvis`` >
+    order: ``$EDITH_HOME`` / ``$OPENJARVIS_HOME`` > ``$XDG_DATA_HOME/edith`` >
     ``~/.edith``. Use this to confirm where your data is stored after
     setting an override.
     """
@@ -290,7 +290,9 @@ def show_path() -> None:
     console = Console(stderr=True)
     home = get_config_dir()
     override = (
-        "OPENJARVIS_HOME"
+        "EDITH_HOME"
+        if os.environ.get("EDITH_HOME")
+        else "OPENJARVIS_HOME"
         if os.environ.get("OPENJARVIS_HOME")
         else "XDG_DATA_HOME"
         if os.environ.get("XDG_DATA_HOME")

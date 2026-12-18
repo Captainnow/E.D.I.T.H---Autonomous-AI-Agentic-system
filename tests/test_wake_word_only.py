@@ -6,7 +6,6 @@ import time
 import types
 
 import numpy as np
-import pytest
 
 from edith import edith_desktop as d
 
@@ -29,17 +28,27 @@ class STT:
 
 def make_ears(monkeypatch, text):
     asked, said = [], []
-    mouth = types.SimpleNamespace(stop=lambda: None, say=said.append, echo=lambda t: False, last_spoke=0.0)
+    mouth = types.SimpleNamespace(
+        stop=lambda: None, say=said.append, echo=lambda t: False, last_spoke=0.0
+    )
     app = types.SimpleNamespace(
-        s={"follow_up_s": 15}, mouth=mouth, conversing=False, armed_until=0.0,
-        brain=types.SimpleNamespace(ask=asked.append), set_state=lambda st: None,
+        s={"follow_up_s": 15},
+        mouth=mouth,
+        conversing=False,
+        armed_until=0.0,
+        brain=types.SimpleNamespace(ask=asked.append),
+        set_state=lambda st: None,
         turn=types.SimpleNamespace(standby=lambda: None),
     )
     ears = d.Ears.__new__(d.Ears)
     ears.app = app
     ears.wake = STT("")  # the quick end-of-turn look
     monkeypatch.setattr(d.voice_id, "is_owner", lambda audio, follow_up=False: True)
-    monkeypatch.setattr(d.threading, "Thread", lambda target, args, daemon: types.SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(
+        d.threading,
+        "Thread",
+        lambda target, args, daemon: types.SimpleNamespace(start=lambda: target(*args)),
+    )
     return ears, app, asked, said, STT(text)
 
 
@@ -72,7 +81,9 @@ def test_bare_edith_arms_exactly_one_command(monkeypatch):
     ears2, _, _, _, stt2 = make_ears(monkeypatch, "open notepad")
     ears2.app, ears2.wake = app, STT("")
     ears2._hear(Stream(), stt2, frames(), 300.0, wake_word=False, armed=True)
-    assert asked == ["open notepad"]  # the one command after "Edith" runs without her name
+    assert asked == [
+        "open notepad"
+    ]  # the one command after "Edith" runs without her name
     assert app.armed_until == 0.0  # used up
 
 

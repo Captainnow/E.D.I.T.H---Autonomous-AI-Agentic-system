@@ -356,10 +356,16 @@ def _point_setup(monkeypatch, replies, items, words=()):
     monkeypatch.setattr(d, "focus", lambda h: True)
     monkeypatch.setattr(d.time, "sleep", lambda s: None)
     monkeypatch.setattr(ss, "virtual_screen", lambda: (0, 0, 1920, 1080))
-    monkeypatch.setattr(ss, "grab", lambda box=None: (Image.new("RGB", (400, 300)), (0, 0)))
-    monkeypatch.setattr(ss, "ocr", lambda img, upscale=2.0: [list(words)] if words else [])
     monkeypatch.setattr(
-        ss, "ask_vision", lambda b64, prompt, max_tokens=300, only="": asked.append(only) or next(it, "")
+        ss, "grab", lambda box=None: (Image.new("RGB", (400, 300)), (0, 0))
+    )
+    monkeypatch.setattr(
+        ss, "ocr", lambda img, upscale=2.0: [list(words)] if words else []
+    )
+    monkeypatch.setattr(
+        ss,
+        "ask_vision",
+        lambda b64, prompt, max_tokens=300, only="": asked.append(only) or next(it, ""),
     )
     return NS(
         NativeWindowHandle=1,
@@ -373,7 +379,9 @@ def test_the_tag_the_model_reads_maps_to_that_controls_exact_spot(monkeypatch):
         d._El("Search", "Edit", 50, 20, False),
         d._El("", "Button", 380, 20, False),
     ]
-    win, asked = _point_setup(monkeypatch, ["2", "YES"], items)  # tag 2, and the check agrees
+    win, asked = _point_setup(
+        monkeypatch, ["2", "YES"], items
+    )  # tag 2, and the check agrees
     hit, _ = d._locate(win, "the bell icon")
     assert (hit.x, hit.y) == (380, 20)  # tag 2: an icon with no name
     assert set(asked) == {"gemini"}  # NVIDIA's VL models can't point; Gemini does

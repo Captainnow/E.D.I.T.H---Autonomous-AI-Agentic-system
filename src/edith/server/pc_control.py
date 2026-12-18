@@ -288,12 +288,22 @@ def _startup_entries() -> list[dict[str, Any]]:
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
     """Run a tool. Returns a result, or {"confirm": text, "action": ..., "args": ...}."""
+    try:  # opening or switching apps is a deliberate change of window
+        from edith.server import desktop_control
+
+        desktop_control.LAST["hwnd"] = 0
+    except Exception:  # not on Windows: there is no desktop control to reset
+        pass
     if name == "open_app":
         target = str(args.get("name", "")).strip()
         # the universal launcher: Store apps, shortcuts, restores minimized windows
         from edith.server import launcher
 
-        return launcher.open_app(target, said) if launcher.kind(target) == "app" else launcher.open_anything(target, said)
+        return (
+            launcher.open_app(target, said)
+            if launcher.kind(target) == "app"
+            else launcher.open_anything(target, said)
+        )
         # "the Edge browser", "Calculator app" -> "edge", "calculator"
         key = re.sub(
             r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
@@ -449,14 +459,21 @@ def execute(action: str, args: dict[str, Any]) -> str:
         # A browser: close its windows (like the X button), not its processes, which
         # also host EDITH's own window (the HUD is an Edge app window) and would
         # take it down too.
-        exes = {p.info["name"].lower().removesuffix(".exe") for p in _match_processes(args["name"])}
+        exes = {
+            p.info["name"].lower().removesuffix(".exe")
+            for p in _match_processes(args["name"])
+        }
         browsers = exes & {"msedge", "chrome", "firefox", "brave", "opera", "vivaldi"}
         if browsers:
             try:
                 from edith.server.desktop_control import close_windows
 
                 n = close_windows(browsers)
-                return f"Closed {n} {args['name']} window{'s' if n != 1 else ''}." if n else f"{args['name']} has no windows open."
+                return (
+                    f"Closed {n} {args['name']} window{'s' if n != 1 else ''}."
+                    if n
+                    else f"{args['name']} has no windows open."
+                )
             except Exception:  # not on Windows: fall through to ending the processes
                 pass
         procs = _match_processes(args["name"])

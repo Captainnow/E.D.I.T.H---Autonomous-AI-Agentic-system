@@ -161,9 +161,7 @@ def test_editable_upgrade_stops_on_failure(monkeypatch, failed_step):
             "edith.cli.self_update_cmd.detect_install",
             return_value=_mock_info("editable-git"),
         ),
-        patch(
-            "edith.cli.self_update_cmd.subprocess.run", side_effect=responses
-        ) as run,
+        patch("edith.cli.self_update_cmd.subprocess.run", side_effect=responses) as run,
     ):
         result = CliRunner().invoke(self_update, ["-y"])
     assert result.exit_code == 7

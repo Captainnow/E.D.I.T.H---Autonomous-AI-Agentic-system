@@ -18,7 +18,9 @@ URL = f"http://127.0.0.1:{PORT}"
 def ref_path() -> Path:
     from edith.core.paths import get_config_dir
 
-    return Path(os.environ.get("EDITH_VOICE_REF", get_config_dir() / "voices" / "edith_ref.wav"))
+    return Path(
+        os.environ.get("EDITH_VOICE_REF", get_config_dir() / "voices" / "edith_ref.wav")
+    )
 
 
 def available() -> bool:
@@ -38,7 +40,9 @@ def synth(text: str, timeout: float = 30.0):
     import httpx
     import soundfile as sf
 
-    r = httpx.post(f"{URL}/tts", json={"text": text, "ref": str(ref_path())}, timeout=timeout)
+    r = httpx.post(
+        f"{URL}/tts", json={"text": text, "ref": str(ref_path())}, timeout=timeout
+    )
     r.raise_for_status()
     data, sr = sf.read(io.BytesIO(r.content), dtype="float32")
     return (data.mean(axis=1) if data.ndim > 1 else data), sr

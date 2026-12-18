@@ -50,7 +50,11 @@ def test_markdown_is_never_spoken():
 def test_sentence_stream_speaks_the_first_clause_early_then_sentences():
     st = text.SentenceStream()
     out = []
-    for d in ["Certainly, Karthikeyan, opening ", "Chrome for you now. It is ", "ready. Done"]:
+    for d in [
+        "Certainly, Karthikeyan, opening ",
+        "Chrome for you now. It is ",
+        "ready. Done",
+    ]:
         out += st.feed(d)
     assert out[0] == "Certainly, Karthikeyan, opening Chrome for you now."
     assert out[1:] == ["It is ready."]
@@ -65,14 +69,22 @@ def test_standby_counts_only_genuine_silence():
     g = StandbyGate(15.0, clock=c)
     g.arm()
     c.t += 10
-    assert not g.tick(user_speaking=False, edith_speaking=True, executing=False)  # EDITH talking resets
+    assert not g.tick(
+        user_speaking=False, edith_speaking=True, executing=False
+    )  # EDITH talking resets
     c.t += 14
-    assert not g.tick(user_speaking=False, edith_speaking=False, executing=True)  # a task resets
+    assert not g.tick(
+        user_speaking=False, edith_speaking=False, executing=True
+    )  # a task resets
     c.t += 14.9
     assert not g.tick(user_speaking=False, edith_speaking=False, executing=False)
     c.t += 0.2
-    assert g.tick(user_speaking=False, edith_speaking=False, executing=False)  # 15 s of quiet
-    assert not g.tick(user_speaking=False, edith_speaking=False, executing=False)  # fires once
+    assert g.tick(
+        user_speaking=False, edith_speaking=False, executing=False
+    )  # 15 s of quiet
+    assert not g.tick(
+        user_speaking=False, edith_speaking=False, executing=False
+    )  # fires once
 
 
 # -- turn states ------------------------------------------------------------------------
@@ -166,7 +178,11 @@ def test_barge_in_flushes_audio_within_50ms():
 
     p = Player(stream_factory=factory, lock=threading.Lock())
     result = {}
-    th = threading.Thread(target=lambda: result.update(ok=p.play(np.ones(16000 * 5, np.float32) * 0.1, 16000)))
+    th = threading.Thread(
+        target=lambda: result.update(
+            ok=p.play(np.ones(16000 * 5, np.float32) * 0.1, 16000)
+        )
+    )
     th.start()
     time.sleep(0.2)
     assert p.playing and p.level > 0
@@ -192,7 +208,10 @@ def test_single_audio_mutex_never_overlaps():
             super().close()
 
     a, b = Player(Counting, lock), Player(Counting, lock)
-    ts = [threading.Thread(target=p.play, args=(np.zeros(3200, np.float32), 16000)) for p in (a, b)]
+    ts = [
+        threading.Thread(target=p.play, args=(np.zeros(3200, np.float32), 16000))
+        for p in (a, b)
+    ]
     [t.start() for t in ts]
     [t.join(2) for t in ts]
     assert peak[0] == 1
@@ -225,7 +244,17 @@ def test_voice_server_imports_without_edith_or_torch():
         for n in tree.body
         if isinstance(n, (ast.Import, ast.ImportFrom))
     }
-    assert top <= {"__future__", "argparse", "gc", "io", "json", "logging", "threading", "time", "http"}
+    assert top <= {
+        "__future__",
+        "argparse",
+        "gc",
+        "io",
+        "json",
+        "logging",
+        "threading",
+        "time",
+        "http",
+    }
     assert voice_server.IDLE_UNLOAD_S == 180.0
 
 
@@ -234,7 +263,11 @@ def test_voice_text_is_clean_and_edge_fallback_is_jenny(monkeypatch):
 
     assert edith_voice.VOICE == "en-US-JennyNeural" and edith_voice.RATE == "+4%"
     seen = {}
-    monkeypatch.setattr(edith_voice, "_edge", lambda t, v=None: seen.setdefault("t", t) and (np.zeros(1), 24000))
+    monkeypatch.setattr(
+        edith_voice,
+        "_edge",
+        lambda t, v=None: seen.setdefault("t", t) and (np.zeros(1), 24000),
+    )
     monkeypatch.setattr("edith.live_voice.tts_client.available", lambda: False)
     edith_voice.synth("**Hello** `there`")
     assert seen["t"] == "Hello there"
@@ -272,7 +305,11 @@ class _Mouth:
 def test_brain_streams_pieces_and_notes_interruptions(monkeypatch):
     from edith import edith_desktop as d
 
-    monkeypatch.setattr(d.httpx, "stream", lambda *a, **k: _FakeResp(["Right away, sir, opening ", "Chrome now. Done."]))
+    monkeypatch.setattr(
+        d.httpx,
+        "stream",
+        lambda *a, **k: _FakeResp(["Right away, sir, opening ", "Chrome now. Done."]),
+    )
     monkeypatch.setattr(d, "_persona", lambda t: t)
     t = turn.LiveTurn()
     b = d.Brain(_Mouth(), t)

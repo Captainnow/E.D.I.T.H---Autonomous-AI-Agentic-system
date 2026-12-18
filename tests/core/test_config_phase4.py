@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from edith.core.config import (
+    EdithConfig,
     HardwareInfo,
     LearningConfig,
-    EdithConfig,
     generate_default_toml,
     load_config,
 )

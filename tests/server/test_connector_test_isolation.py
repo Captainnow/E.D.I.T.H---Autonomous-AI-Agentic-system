@@ -17,12 +17,12 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from tests.server.conftest import _finish_connector_syncs, _isolate_connector_dbs
     from edith.connectors import embeddings, sync_engine
     from edith.connectors.pipeline import IngestionPipeline
     from edith.connectors.store import KnowledgeStore
     from edith.core import config
     from edith.server import connectors_router
+    from tests.server.conftest import _finish_connector_syncs, _isolate_connector_dbs
 
     baseline = tmp_path / "restored-home"
     isolated = tmp_path / "isolated-home"

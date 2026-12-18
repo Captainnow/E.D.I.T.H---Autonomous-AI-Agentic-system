@@ -8,8 +8,8 @@ import pytest
 
 from edith.core.config import (
     DeepResearchConfig,
-    HardwareInfo,
     EdithConfig,
+    HardwareInfo,
     generate_default_toml,
     load_config,
     validate_config_key,

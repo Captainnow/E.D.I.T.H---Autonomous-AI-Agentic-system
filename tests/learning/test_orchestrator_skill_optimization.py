@@ -65,9 +65,9 @@ class TestOrchestratorRunSkillTrigger:
 
     def _make_config(self, *, auto_optimize: bool):
         from edith.core.config import (
+            EdithConfig,
             LearningConfig,
             SkillsLearningConfig,
-            EdithConfig,
         )
 
         cfg = EdithConfig()

@@ -40,7 +40,10 @@ class Engine:
         try:
             from chatterbox.tts import ChatterboxTTS
 
-            self.model, self.kind = ChatterboxTTS.from_pretrained(device=device), "chatterbox"
+            self.model, self.kind = (
+                ChatterboxTTS.from_pretrained(device=device),
+                "chatterbox",
+            )
         except Exception as exc:  # not installed or failed: try F5-TTS
             log.warning("Chatterbox unavailable (%s); trying F5-TTS", exc)
             from f5_tts.api import F5TTS
@@ -58,19 +61,27 @@ class Engine:
             self.last_used = time.monotonic()
             if self.kind == "chatterbox":
                 fp16 = torch.cuda.is_available()
-                with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
+                with (
+                    torch.inference_mode(),
+                    torch.autocast("cuda", dtype=torch.float16, enabled=fp16),
+                ):
                     wav = self.model.generate(
                         text, audio_prompt_path=ref, exaggeration=0.35, cfg_weight=0.5
                     )
                 audio, sr = wav.squeeze().float().cpu().numpy(), self.model.sr
             else:
-                audio, sr, _ = self.model.infer(ref_file=ref, ref_text="", gen_text=text)
+                audio, sr, _ = self.model.infer(
+                    ref_file=ref, ref_text="", gen_text=text
+                )
             self.last_used = time.monotonic()
             return np.asarray(audio, np.float32), int(sr)
 
     def unload_if_idle(self) -> None:
         with self.lock:
-            if self.model is not None and time.monotonic() - self.last_used > IDLE_UNLOAD_S:
+            if (
+                self.model is not None
+                and time.monotonic() - self.last_used > IDLE_UNLOAD_S
+            ):
                 self.model, self.kind = None, ""
                 gc.collect()
                 try:
@@ -86,6 +97,15 @@ class Engine:
 ENGINE = Engine()
 
 
+def _engine_installed() -> bool:
+    """PyTorch and at least one TTS engine are importable (a half-finished install has neither)."""
+    from importlib.util import find_spec
+
+    return find_spec("torch") is not None and (
+        find_spec("chatterbox") is not None or find_spec("f5_tts") is not None
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:  # keep the console quiet
         pass
@@ -99,8 +119,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/health":
-            body = json.dumps({"ok": True, "loaded": ENGINE.kind or None}).encode()
-            self._send(200, body, "application/json")
+            ok = _engine_installed()
+            body = json.dumps({"ok": ok, "loaded": ENGINE.kind or None}).encode()
+            # 503 when PyTorch or every TTS engine is missing, so callers use the online voice
+            self._send(200 if ok else 503, body, "application/json")
         else:
             self._send(404, b"", "text/plain")
 
@@ -109,7 +131,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"", "text/plain")
             return
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            req = json.loads(
+                self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}"
+            )
             text, ref = str(req["text"])[:1500], str(req["ref"])
             audio, sr = ENGINE.speak(text, ref)
             import soundfile as sf
@@ -132,7 +156,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8011)
     args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     threading.Thread(target=_janitor, daemon=True).start()
     log.info("EDITH voice server on 127.0.0.1:%d", args.port)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()

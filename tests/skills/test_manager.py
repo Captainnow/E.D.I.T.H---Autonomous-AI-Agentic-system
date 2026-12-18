@@ -545,9 +545,9 @@ class TestSkillManagerOverlayLoading:
         from unittest.mock import patch
 
         from edith.core.config import (
+            EdithConfig,
             LearningConfig,
             SkillsLearningConfig,
-            EdithConfig,
         )
         from edith.core.events import EventBus
         from edith.skills.manager import SkillManager

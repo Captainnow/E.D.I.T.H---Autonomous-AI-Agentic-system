@@ -16,7 +16,6 @@ from unittest import mock
 
 import pytest
 
-from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 from edith.core.registry import EngineRegistry
 from edith.core.types import Message, Role
 from edith.engine._base import EngineConnectionError
@@ -33,6 +32,7 @@ from edith.engine.cloud import (
 )
 from edith.intelligence.model_catalog import BUILTIN_MODELS
 from edith.server import cloud_router
+from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 _ALL_CLOUD_KEYS = CLOUD_KEY_ENV_VARS
 

@@ -54,11 +54,13 @@ class Player:
             if self._stop.is_set() or not alive():
                 out.fill(0)
                 raise _abort()
-            block = audio[pos:pos + n]
+            block = audio[pos : pos + n]
             out[: len(block), 0] = block * self.gain
-            out[len(block):, 0] = 0
+            out[len(block) :, 0] = 0
             pos += n
-            self.level = float(np.sqrt(np.mean(block * block)) * 32768) if len(block) else 0.0
+            self.level = (
+                float(np.sqrt(np.mean(block * block)) * 32768) if len(block) else 0.0
+            )
             if pos >= len(audio):
                 raise _complete()
 

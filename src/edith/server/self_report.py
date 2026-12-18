@@ -24,8 +24,14 @@ _LOCK = threading.Lock()
 # live measurements since this start
 M: dict[str, Any] = {
     "first_word_ms": deque(maxlen=30),
-    "replies": 0, "tools": 0, "tasks": 0, "stopped": 0,
-    "retries": 0, "fallbacks": 0, "no_brain": 0, "started": time.time(),
+    "replies": 0,
+    "tools": 0,
+    "tasks": 0,
+    "stopped": 0,
+    "retries": 0,
+    "fallbacks": 0,
+    "no_brain": 0,
+    "started": time.time(),
 }
 
 
@@ -50,9 +56,17 @@ def record(title: str, what: str, gain: str = "") -> None:
     """Add a change to the list (self_dev calls this when it applies one)."""
     with _LOCK:
         items = entries()
-        items.append({"date": time.strftime("%Y-%m-%d"), "title": title.strip()[:80],
-                      "what": what.strip()[:400], "gain": gain.strip()[:120]})
-        FILE.write_text(json.dumps(items, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        items.append(
+            {
+                "date": time.strftime("%Y-%m-%d"),
+                "title": title.strip()[:80],
+                "what": what.strip()[:400],
+                "gain": gain.strip()[:120],
+            }
+        )
+        FILE.write_text(
+            json.dumps(items, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
 
 
 def _seen() -> int:
@@ -63,7 +77,7 @@ def _seen() -> int:
 
 
 def new_entries() -> list[dict[str, str]]:
-    return entries()[_seen():]
+    return entries()[_seen() :]
 
 
 def mark_seen() -> None:
@@ -80,7 +94,9 @@ def recite(items: list[dict[str, str]] | None = None, limit: int = 12) -> str:
     if not items:
         return "No changes have been recorded for me yet."
     items = items[-limit:]
-    lines = [f"{e['title']}: {e['gain'] or e['what'].split('.')[0].lower()}" for e in items]
+    lines = [
+        f"{e['title']}: {e['gain'] or e['what'].split('.')[0].lower()}" for e in items
+    ]
     head = f"Here {'is the change' if len(items) == 1 else f'are the {len(items)} changes'} made to me"
     return f"{head}. " + ". ".join(lines) + "."
 
@@ -100,14 +116,18 @@ def efficiency() -> str:
     else:
         up_s = _n(int(up // 60), "minute") if up >= 60 else "less than a minute"
     if not times:
-        return (f"I've been up {up_s} and haven't answered anything since starting, so I have "
-                "no timings yet. Ask me something and check again.")
+        return (
+            f"I've been up {up_s} and haven't answered anything since starting, so I have "
+            "no timings yet. Ask me something and check again."
+        )
     avg = sum(times) / len(times) / 1000
     best = min(times) / 1000
     feel = "sharp" if avg < 2.5 else "steady" if avg < 5 else "a bit slow"
-    out = (f"I feel {feel}. Over my last {_n(len(times), 'answer')} my first word came in "
-           f"{avg:.1f} seconds on average, {best:.1f} at best. In {up_s} I've used "
-           f"{_n(m['tools'], 'tool')} and finished {_n(m['tasks'], 'task')}")
+    out = (
+        f"I feel {feel}. Over my last {_n(len(times), 'answer')} my first word came in "
+        f"{avg:.1f} seconds on average, {best:.1f} at best. In {up_s} I've used "
+        f"{_n(m['tools'], 'tool')} and finished {_n(m['tasks'], 'task')}"
+    )
     trouble = []
     if m["retries"]:
         trouble.append(f"retried a busy provider {_n(m['retries'], 'time')}")
@@ -115,7 +135,11 @@ def efficiency() -> str:
         trouble.append(f"switched to my backup brain {_n(m['fallbacks'], 'time')}")
     if m["no_brain"]:
         trouble.append(f"had no brain at all {_n(m['no_brain'], 'time')}")
-    out += (", and I " + " and ".join(trouble) + ".") if trouble else ", with no retries or fallbacks."
+    out += (
+        (", and I " + " and ".join(trouble) + ".")
+        if trouble
+        else ", with no retries or fallbacks."
+    )
     if m["stopped"]:
         out += f" You stopped {_n(m['stopped'], 'task')} with Esc."
     return out
@@ -135,7 +159,9 @@ def announce_new(delay_s: float = 40.0) -> None:
             return
         from edith.server import assistant_tools
 
-        assistant_tools.push_event("upgrade", "I've been upgraded. " + recite(items, limit=6).split(". ", 1)[1])
+        assistant_tools.push_event(
+            "upgrade", "I've been upgraded. " + recite(items, limit=6).split(". ", 1)[1]
+        )
         mark_seen()
 
     threading.Thread(target=later, daemon=True, name="edith-upgrades").start()

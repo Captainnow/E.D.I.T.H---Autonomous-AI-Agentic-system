@@ -70,7 +70,7 @@ class LiveTurn:
             return self._go(State.LISTENING)
 
     def standby(self) -> State:
-        """"Stop" / "that's all": go quiet until the wake word."""
+        """ "Stop" / "that's all": go quiet until the wake word."""
         with self.lock:
             self.gate.disarm()
             self.executing = False

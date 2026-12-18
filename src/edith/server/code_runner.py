@@ -34,7 +34,12 @@ SPOKEN_OUTPUT = 400  # characters read back after an approved run
 
 
 def enabled() -> bool:
-    return os.environ.get("EDITH_RUN_CODE", "1").strip().lower() not in ("0", "false", "no", "off")
+    return os.environ.get("EDITH_RUN_CODE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def _timeout() -> int:
@@ -61,7 +66,10 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "language": {"type": "string", "enum": ["powershell", "python"]},
-                    "code": {"type": "string", "description": "The command or script to run."},
+                    "code": {
+                        "type": "string",
+                        "description": "The command or script to run.",
+                    },
                     "purpose": {
                         "type": "string",
                         "description": "A few words on what it does, read to the user when asking to run it.",
@@ -78,9 +86,15 @@ NAMES = {t["function"]["name"] for t in TOOLS}
 
 _FORBID = [
     (r"\bformat(-volume)?\b\s+(-\w+\s+)*['\"]?[a-z]:", "formatting a drive"),
-    (r"\bformat-volume\b|\bclear-disk\b|\binitialize-disk\b|\bdiskpart\b", "disk partitioning"),
+    (
+        r"\bformat-volume\b|\bclear-disk\b|\binitialize-disk\b|\bdiskpart\b",
+        "disk partitioning",
+    ),
     (r"\bbcdedit\b|\bbootrec\b", "changing how Windows boots"),
-    (r"\b(vssadmin|wbadmin)\b.*\bdelete\b|\bwmic\b.*shadowcopy.*delete", "deleting backups"),
+    (
+        r"\b(vssadmin|wbadmin)\b.*\bdelete\b|\bwmic\b.*shadowcopy.*delete",
+        "deleting backups",
+    ),
     (r"\bcipher\b\s+/w", "wiping free space"),
     (
         r"(invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|downloadstring|downloadfile|\bcurl\b|\bwget\b)"
@@ -88,27 +102,82 @@ _FORBID = [
         "running code downloaded from the internet",
     ),
     (r"\bset-executionpolicy\b", "changing the script execution policy"),
-    (r"\bset-mppreference\b[^\n]*-disable|\badd-mppreference\b[^\n]*-exclusion", "weakening Windows Defender"),
-    (r"\bnet\s+user\b[^\n]*\s/(add|delete)\b|\bnew-localuser\b|\bremove-localuser\b", "adding or removing user accounts"),
-    (r"\breg(\.exe)?\s+delete\s+hklm|remove-item(property)?\b[^\n]*hklm:", "deleting system registry keys"),
+    (
+        r"\bset-mppreference\b[^\n]*-disable|\badd-mppreference\b[^\n]*-exclusion",
+        "weakening Windows Defender",
+    ),
+    (
+        r"\bnet\s+user\b[^\n]*\s/(add|delete)\b|\bnew-localuser\b|\bremove-localuser\b",
+        "adding or removing user accounts",
+    ),
+    (
+        r"\breg(\.exe)?\s+delete\s+hklm|remove-item(property)?\b[^\n]*hklm:",
+        "deleting system registry keys",
+    ),
     (
         r"\b(remove-item|rm|del|erase|rd|rmdir|ri)\b[^\n]*\s['\"]?([a-z]:\\?(windows|program files[^\\'\"]*)?\\?)['\"]?(\s|$)",
         "deleting a drive root or a Windows system folder",
     ),
-    (r"\bshutil\.rmtree\(\s*['\"]?[a-z]:[\\/]*['\"]?\s*\)|\brm\s+-rf\s+/(\s|$)", "deleting a whole drive"),
-    (r"\b(stop-computer|restart-computer)\b|\bshutdown(\.exe)?\s+/[srp]\b", "shutting down (use the power tool)"),
+    (
+        r"\bshutil\.rmtree\(\s*['\"]?[a-z]:[\\/]*['\"]?\s*\)|\brm\s+-rf\s+/(\s|$)",
+        "deleting a whole drive",
+    ),
+    (
+        r"\b(stop-computer|restart-computer)\b|\bshutdown(\.exe)?\s+/[srp]\b",
+        "shutting down (use the power tool)",
+    ),
 ]
 _FORBID_RE = [(re.compile(p, re.I), why) for p, why in _FORBID]
 
 _READ_VERBS = {
-    "get", "test", "measure", "select", "where", "sort", "format", "group", "out", "convertto",
-    "compare", "resolve", "find", "search", "join", "split", "foreach", "write",
+    "get",
+    "test",
+    "measure",
+    "select",
+    "where",
+    "sort",
+    "format",
+    "group",
+    "out",
+    "convertto",
+    "compare",
+    "resolve",
+    "find",
+    "search",
+    "join",
+    "split",
+    "foreach",
+    "write",
 }
 _OUT_OK = {"out-string", "out-host", "out-default", "out-null"}
 _READ_EXES = {
-    "ipconfig", "systeminfo", "whoami", "hostname", "tasklist", "nslookup", "netstat",
-    "driverquery", "ver", "where.exe", "ping", "getmac", "route", "arp", "powercfg",
-    "dir", "ls", "gci", "gps", "gsv", "gcm", "gc", "cat", "type", "echo", "pwd", "date",
+    "ipconfig",
+    "systeminfo",
+    "whoami",
+    "hostname",
+    "tasklist",
+    "nslookup",
+    "netstat",
+    "driverquery",
+    "ver",
+    "where.exe",
+    "ping",
+    "getmac",
+    "route",
+    "arp",
+    "powercfg",
+    "dir",
+    "ls",
+    "gci",
+    "gps",
+    "gsv",
+    "gcm",
+    "gc",
+    "cat",
+    "type",
+    "echo",
+    "pwd",
+    "date",
 }
 _WRITE_WORDS = re.compile(
     r"(?<![\w-])(rm|del|erase|rd|rmdir|ri|mv|move|mi|cp|copy|cpi|ni|md|mkdir|sc|spps|kill|"
@@ -117,7 +186,10 @@ _WRITE_WORDS = re.compile(
     r"attrib|icacls|takeown|cacls|robocopy|xcopy)(?![\w-])",
     re.I,
 )
-_UNSAFE_SYNTAX = re.compile(r">|::|&|`|\binvoke-|\.(kill|delete|remove|moveto|copyto|start|exec|invoke)\s*\(|\$\(|@\(", re.I)
+_UNSAFE_SYNTAX = re.compile(
+    r">|::|&|`|\binvoke-|\.(kill|delete|remove|moveto|copyto|start|exec|invoke)\s*\(|\$\(|@\(",
+    re.I,
+)
 _CMDLET = re.compile(r"(?<![\w$.-])([a-z]+)-([a-z]+)\b", re.I)
 
 
@@ -135,7 +207,9 @@ _SAFE_STATIC = re.compile(
     r"(?!(exit|setenvironmentvariable|failfast)\b)\w+",
     re.I,
 )
-_SAFE_SUBEXPR = re.compile(r"\$\(\$[\w.]+\)")  # "...$($uptime.Days)..." reads a property
+_SAFE_SUBEXPR = re.compile(
+    r"\$\(\$[\w.]+\)"
+)  # "...$($uptime.Days)..." reads a property
 _FIRST = re.compile(r"[^\s)}\],]+")
 
 
@@ -162,7 +236,11 @@ def read_only(language: str, code: str) -> bool:
         if not m:
             continue
         first = m.group().lower()
-        if first.startswith(("$", "''", "-", "+", "[", "@'")) or first[0].isdigit() or first == "x":
+        if (
+            first.startswith(("$", "''", "-", "+", "[", "@'"))
+            or first[0].isdigit()
+            or first == "x"
+        ):
             continue
         if first in _READ_EXES:
             continue
@@ -192,7 +270,9 @@ def clip(text: str, limit: int = MAX_OUTPUT) -> str:
         return text
     head = limit * 2 // 3
     tail = limit - head
-    return f"{text[:head]}\n... [{len(text) - limit} characters cut] ...\n{text[-tail:]}"
+    return (
+        f"{text[:head]}\n... [{len(text) - limit} characters cut] ...\n{text[-tail:]}"
+    )
 
 
 def _command(language: str, code: str) -> list[str]:
@@ -229,7 +309,11 @@ def run_now(language: str, code: str) -> dict[str, Any]:
         partial = exc.stdout or ""
         if isinstance(partial, bytes):  # TimeoutExpired keeps raw bytes on some Pythons
             partial = partial.decode("utf-8", "replace")
-        return {"exit": None, "output": clip(partial), "note": f"stopped after the {timeout} s time limit"}
+        return {
+            "exit": None,
+            "output": clip(partial),
+            "note": f"stopped after the {timeout} s time limit",
+        }
     out = p.stdout or ""
     if p.stderr and p.stderr.strip():
         out += ("\n[errors]\n" if out.strip() else "") + p.stderr

@@ -24,6 +24,9 @@ from edith.neural_learner import eskill, index, signature, zones
 log = logging.getLogger(__name__)
 
 READY_S = 4.0  # longest wait for a window/dialog to be ready
+FIND_S = 5.0  # longest wait for a step's control to appear (search results loading...)
+APP_S = 8.0  # longest wait for the skill's app to come to the front
+_TASKBAR = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 TEMPLATE_MIN = 0.72
 DHASH_MAX = 14
 
@@ -95,8 +98,9 @@ def wait_ready(want: dict[str, Any] | None, timeout: float = READY_S) -> bool:
     """Until the window in front is the kind of window the step started in."""
     if not want or not want.get("cls"):
         return True
+    began = time.time()
     end = time.monotonic() + timeout
-    while time.monotonic() < end:
+    while time.monotonic() < end and not _killed_since(began):
         if _state(_front()).get("cls") == want["cls"]:
             return True
         time.sleep(0.1)
@@ -106,7 +110,12 @@ def wait_ready(want: dict[str, Any] | None, timeout: float = READY_S) -> bool:
 # -- finding a target ------------------------------------------------------------------------
 
 
-def find_uia(win: Any, target: dict[str, Any], box: tuple[int, int, int, int], limit_s: float = 1.5) -> tuple[int, int] | None:
+def find_uia(
+    win: Any,
+    target: dict[str, Any],
+    box: tuple[int, int, int, int],
+    limit_s: float = 1.5,
+) -> tuple[int, int] | None:
     import uiautomation as auto
 
     want = target.get("uia") or {}
@@ -120,12 +129,18 @@ def find_uia(win: Any, target: dict[str, Any], box: tuple[int, int, int, int], l
         try:
             if want.get("ct") and ctrl.ControlTypeName != want["ct"]:
                 continue
-            quick = {"aid": ctrl.AutomationId, "name": ctrl.Name, "ct": ctrl.ControlTypeName}
+            quick = {
+                "aid": ctrl.AutomationId,
+                "name": ctrl.Name,
+                "ct": ctrl.ControlTypeName,
+            }
             if signature.uia_score(want, quick) < 0.4:
                 continue
             r = ctrl.BoundingRectangle
             cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-            if r.width() <= 0 or not (box[0] <= cx <= box[2] and box[1] <= cy <= box[3]):
+            if r.width() <= 0 or not (
+                box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
+            ):
                 continue
             score = signature.uia_score(want, signature.uia(ctrl))
         except Exception:
@@ -135,7 +150,43 @@ def find_uia(win: Any, target: dict[str, Any], box: tuple[int, int, int, int], l
     return best if best_score >= 0.55 else None
 
 
-def find_visual(target: dict[str, Any], box: tuple[int, int, int, int]) -> tuple[int, int] | None:
+def find_first_of_kind(
+    win: Any,
+    target: dict[str, Any],
+    box: tuple[int, int, int, int],
+    limit_s: float = 1.5,
+) -> tuple[int, int] | None:
+    """The first control of the step's type in its zone, in reading order. For a result
+    picked after a search: with a new search the item has a new name and picture, but
+    "the top result" is still the first one of its kind where the results are."""
+    import uiautomation as auto
+
+    ct = (target.get("uia") or {}).get("ct")
+    if not ct:
+        return None
+    found: list[tuple[int, int, int]] = []
+    end = time.monotonic() + limit_s
+    for ctrl, _depth in auto.WalkControl(win, includeTop=False, maxDepth=14):
+        if time.monotonic() > end:
+            break
+        try:
+            if ctrl.ControlTypeName != ct:
+                continue
+            r = ctrl.BoundingRectangle
+            cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+            if r.width() > 4 and box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
+                found.append((cy // 24, cx, cy))  # rows of ~24 px, then left to right
+        except Exception:
+            continue
+    if not found:
+        return None
+    _, cx, cy = min(found)
+    return cx, cy
+
+
+def find_visual(
+    target: dict[str, Any], box: tuple[int, int, int, int]
+) -> tuple[int, int] | None:
     vis = target.get("vis")
     if not vis:
         return None
@@ -145,14 +196,22 @@ def find_visual(target: dict[str, Any], box: tuple[int, int, int, int]) -> tuple
 
     shot = ImageGrab.grab(bbox=box, all_screens=True)
     area = np.asarray(shot.convert("L"))
-    patch = Image.open(io.BytesIO(vis["p"])).convert("L").resize((signature.CROP, signature.CROP))
+    patch = (
+        Image.open(io.BytesIO(vis["p"]))
+        .convert("L")
+        .resize((signature.CROP, signature.CROP))
+    )
     tpl = np.asarray(patch)
     best = (0.0, None, 0, 1.0)
 
     def try_scale(scale: float) -> None:
         nonlocal best
         t = cv2.resize(tpl, None, fx=scale, fy=scale) if scale != 1.0 else tpl
-        if t.shape[0] >= area.shape[0] or t.shape[1] >= area.shape[1] or t.shape[0] < 16:
+        if (
+            t.shape[0] >= area.shape[0]
+            or t.shape[1] >= area.shape[1]
+            or t.shape[0] < 16
+        ):
             return
         res = cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED)
         _, val, _, loc = cv2.minMaxLoc(res)
@@ -183,7 +242,9 @@ def find_visual(target: dict[str, Any], box: tuple[int, int, int, int]) -> tuple
     return None
 
 
-def find_ocr(target: dict[str, Any], box: tuple[int, int, int, int]) -> tuple[int, int] | None:
+def find_ocr(
+    target: dict[str, Any], box: tuple[int, int, int, int]
+) -> tuple[int, int] | None:
     name = (target.get("uia") or {}).get("name", "")
     if not name or len(name) > 60:
         return None
@@ -194,7 +255,9 @@ def find_ocr(target: dict[str, Any], box: tuple[int, int, int, int]) -> tuple[in
     return (hits[0].x, hits[0].y) if hits else None
 
 
-def locate(target: dict[str, Any], *, landmark: bool = False) -> tuple[tuple[int, int], str]:
+def locate(
+    target: dict[str, Any], *, landmark: bool = False, first_of_kind: bool = False
+) -> tuple[tuple[int, int], str]:
     import uiautomation as auto
 
     from edith.server import screen_sight
@@ -206,6 +269,12 @@ def locate(target: dict[str, Any], *, landmark: bool = False) -> tuple[tuple[int
     box = zones.zone_box(target.get("zone", ""), win_box)
     with auto.UIAutomationInitializerInThread():
         win = auto.ControlFromHandle(hwnd)
+        if (
+            win is not None
+            and first_of_kind
+            and (pt := find_first_of_kind(win, target, box))
+        ):
+            return pt, "first result"
         if win is not None and (pt := find_uia(win, target, box)):
             return pt, "uia"
     if pt := find_visual(target, box):
@@ -214,10 +283,121 @@ def locate(target: dict[str, Any], *, landmark: bool = False) -> tuple[tuple[int
         return pt, "ocr"
     if landmark:
         return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), "landmark"
-    raise StepFailed(f"I couldn't find {target.get('label') or 'the control'} in the {zones.SHORT.get(target.get('zone', ''), 'window')}")
+    raise StepFailed(
+        f"I couldn't find {target.get('label') or 'the control'} in the {zones.SHORT.get(target.get('zone', ''), 'window')}"
+    )
 
 
 # -- running ---------------------------------------------------------------------------------
+
+
+def locate_wait(
+    target: dict[str, Any],
+    *,
+    landmark: bool = False,
+    first_of_kind: bool = False,
+    timeout: float = FIND_S,
+) -> tuple[tuple[int, int], str]:
+    """locate(), retried until the control appears: after typing a search the results
+    take a moment, and clicking at once found nothing (or the old results). A drag or
+    scroll falls back to the zone's landmark only once the wait is over."""
+    end, began = time.monotonic() + timeout, time.time()
+    while True:
+        try:
+            return locate(target, first_of_kind=first_of_kind)
+        except StepFailed:
+            if _killed_since(began):
+                raise _UserStop(_kill_why()) from None
+            if time.monotonic() >= end:
+                if landmark:
+                    return locate(target, landmark=True, first_of_kind=first_of_kind)
+                raise
+            time.sleep(0.3)
+
+
+def _killed_since(t: float) -> bool:
+    from edith.server import kill_switch
+
+    return kill_switch.fired_since(t)
+
+
+def _kill_why() -> str:
+    from edith.server import kill_switch
+
+    return kill_switch.WHY
+
+
+def _front_app() -> str:
+    from edith.neural_learner.recorder import Targets
+
+    return Targets.app_of(Targets._top(_front())).lower()
+
+
+def ensure_app(app: str) -> bool:
+    """Bring the skill's app to the front, opening it if it isn't running."""
+    want = app.lower()
+    if not want or _front_app() == want:
+        return True
+    stem = want.removesuffix(".exe")
+    from edith.server import window_lock
+
+    if window_lock.bring_forward(stem) is None:
+        try:
+            from edith.server import launcher
+
+            launcher.open_anything(stem, f"open {stem}")
+        except Exception:
+            log.warning("Couldn't open %s for a skill", stem, exc_info=True)
+    end, began = time.monotonic() + APP_S, time.time()
+    while time.monotonic() < end and not _killed_since(began):
+        if _front_app() == want:
+            time.sleep(0.4)  # let it finish drawing
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _launches_app(st: dict[str, Any]) -> bool:
+    """A step that only opened the app from the taskbar (needless once it's in front)."""
+    t = st.get("t") or {}
+    return st["g"] == "click" and (t.get("before") or {}).get("cls") in _TASKBAR
+
+
+def _words(text: str) -> set[str]:
+    import re
+
+    return {
+        w[:4] for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3
+    }
+
+
+def plan(
+    steps: list[dict[str, Any]], texts: list[str]
+) -> list[tuple[dict[str, Any], str | None, bool]]:
+    """Each step with the text it types (the user's new words, in order) and whether it
+    is a result to pick by position: the first click after a changed text, or any click
+    on something named like the old text."""
+    overrides = list(texts)
+    out: list[tuple[dict[str, Any], str | None, bool]] = []
+    changed: set[str] = set()  # words of texts typed while teaching that now differ
+    pick_next = False
+    for st in steps:
+        g = st["g"]
+        if g == "text":
+            old = st.get("text", "")
+            new = overrides.pop(0) if overrides else old
+            if new.strip().lower() != old.strip().lower():
+                changed |= _words(old)
+                pick_next = True
+            out.append((st, new, False))
+            continue
+        result = False
+        if g == "click" and changed:
+            name = (st.get("t") or {}).get("label", "")
+            result = pick_next or bool(_words(name) & changed)
+            pick_next = False
+        out.append((st, None, result))
+    return out
 
 
 def find_skill(name: str) -> dict[str, Any] | None:
@@ -229,42 +409,91 @@ def find_skill(name: str) -> dict[str, Any] | None:
     return hits[0][1] if hits else None
 
 
+class _UserStop(StepFailed):
+    """Esc twice or the kill switch: not the skill's fault."""
+
+
+def _watcher():
+    """Esc twice (and the kill switch) stop a replay between steps, as they stop tasks."""
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    try:
+        from edith.server.pilot_mode import _Stop
+
+        return _Stop()
+    except Exception:
+        log.warning("Esc watcher unavailable for a skill", exc_info=True)
+        return None
+
+
+def _check_stop(stop, since: float) -> None:  # noqa: ANN001
+    from edith.server import kill_switch
+
+    if stop is not None and stop.why:
+        raise _UserStop(stop.why)
+    if kill_switch.fired_since(since):
+        raise _UserStop(kill_switch.WHY)
+
+
 def run(name: str, texts: list[str] | None = None) -> str:
-    from edith.neural_learner.recorder import Targets
     from edith.server import desktop_control as dc
 
     entry = find_skill(name)
     if entry is None:
         return f'I haven\'t learned "{name}". Say: learn how to {name}.'
     data = eskill.load((index.folder() / entry["file"]).read_bytes())
-    front_app = Targets.app_of(Targets._top(_front()))
-    if data.get("app") and front_app.lower() != data["app"].lower():
-        return f'"{entry["name"]}" was learned in {data["app"]}. Bring it to the front (or open it) first.'
-    overrides = list(texts or [])
-    ok, done, how = True, 0, []
+    steps = data["steps"]
+    began = time.time()
+    if data.get("app"):
+        if not ensure_app(data["app"]):
+            if _killed_since(began):
+                return f'"{entry["name"]}" didn\'t start: {_kill_why()}'
+            return f'"{entry["name"]}" was learned in {data["app"]}, and I couldn\'t bring it to the front.'
+        while steps and _launches_app(
+            steps[0]
+        ):  # it's open now: skip the taskbar click
+            steps = steps[1:]
+    ok, done, how, user_stop = True, 0, [], False
+    total = sum(1 for st in steps if st["g"] != "say")
+    stop, since = _watcher(), began  # a press while the app came forward counts too
     try:
-        for i, st in enumerate(data["steps"]):
+        for i, (st, typed, result) in enumerate(plan(steps, list(texts or []))):
+            _check_stop(stop, since)
             start = st.get("t") or st.get("from") or {}
             if not wait_ready(start.get("before")):
-                raise StepFailed(f"step {i + 1} needs the {start['before'].get('title') or 'same'} window, which didn't appear")
+                _check_stop(
+                    stop, since
+                )  # a stop during the wait is the user's, not the skill's
+                raise StepFailed(
+                    f"step {i + 1} needs the {start['before'].get('title') or 'same'} window, which didn't appear"
+                )
             g = st["g"]
             if st.get("secret"):
-                raise StepFailed(f"step {i + 1} types a password; type it yourself, then ask me to carry on")
+                raise StepFailed(
+                    f"step {i + 1} types a password; type it yourself, then ask me to carry on"
+                )
             if g == "click":
-                pt, via = locate(st["t"])
-                _click(*pt, st.get("btn", "left"), int(st.get("n", 1)), int(st.get("hold", 0)))
+                pt, via = locate_wait(st["t"], first_of_kind=result)
+                _click(
+                    *pt,
+                    st.get("btn", "left"),
+                    int(st.get("n", 1)),
+                    int(st.get("hold", 0)),
+                )
             elif g == "drag":
-                a, via = locate(st["from"], landmark=True)
-                b, _ = locate(st["to"], landmark=True)
+                a, via = locate_wait(st["from"], landmark=True)
+                b, _ = locate_wait(st["to"], landmark=True)
                 _drag(a, b, st.get("btn", "left"), int(st.get("hold", 0)))
             elif g == "wheel":
-                pt, via = locate(st["t"], landmark=True)
+                pt, via = locate_wait(st["t"], landmark=True)
                 _wheel(*pt, int(st["notches"]))
             elif g == "keys":
                 dc.press(st["k"])
                 via = "keys"
             elif g == "text":
-                dc.type_text(overrides.pop(0) if overrides else st.get("text", ""))
+                dc.type_text(typed or "")
                 via = "keys"
             else:
                 continue
@@ -273,9 +502,13 @@ def run(name: str, texts: list[str] | None = None) -> str:
             wait_ready(st.get("after"), timeout=2.5)
             time.sleep(0.12)
     except StepFailed as exc:
-        ok = False
-        msg = f'"{entry["name"]}" stopped at step {done + 1} of {len(data["steps"])}: {exc}.'
-    index.record_run(entry["id"], ok)
+        ok, user_stop = False, isinstance(exc, _UserStop)
+        msg = f'"{entry["name"]}" stopped at step {done + 1} of {total}: {str(exc).rstrip(".")}.'
+    finally:
+        if stop is not None:
+            stop.close()
+    if not user_stop:  # a run the user stopped says nothing about the skill
+        index.record_run(entry["id"], ok)
     if ok:
         return f'Done: "{entry["name"]}", {done} steps.'
     return msg

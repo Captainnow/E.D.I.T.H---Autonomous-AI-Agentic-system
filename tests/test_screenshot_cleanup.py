@@ -21,8 +21,16 @@ def _info_v1(path: str) -> bytes:
 
 
 def test_recycle_bin_records_give_the_original_name():
-    assert ss._recycled_name(_info_v2(r"C:\Users\ASUS\AppData\Local\Temp\edith_ocr_42_0.png")) == "edith_ocr_42_0.png"
-    assert ss._recycled_name(_info_v1(r"C:\Temp\edith_screen_ab.png")) == "edith_screen_ab.png"
+    assert (
+        ss._recycled_name(
+            _info_v2(r"C:\Users\ASUS\AppData\Local\Temp\edith_ocr_42_0.png")
+        )
+        == "edith_ocr_42_0.png"
+    )
+    assert (
+        ss._recycled_name(_info_v1(r"C:\Temp\edith_screen_ab.png"))
+        == "edith_screen_ab.png"
+    )
     assert ss._recycled_name(b"short") == ""
 
 
@@ -39,10 +47,19 @@ def test_only_ediths_screenshots_leave_the_recycle_bin(tmp_path):
 
 
 def test_temp_sweep_deletes_only_ediths_screenshots(tmp_path):
-    for name in ("edith_ocr_9_0.png", "edith_screen_x.png", "dbg_full.png", "holiday.png", "edith_ocr.ps1"):
+    for name in (
+        "edith_ocr_9_0.png",
+        "edith_screen_x.png",
+        "dbg_full.png",
+        "holiday.png",
+        "edith_ocr.ps1",
+    ):
         (tmp_path / name).write_bytes(b"x")
     assert ss.cleanup(tmp_path, recycle_bin=False) == 3
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["edith_ocr.ps1", "holiday.png"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "edith_ocr.ps1",
+        "holiday.png",
+    ]
 
 
 def test_a_finished_task_sweeps_its_screenshots(monkeypatch):
@@ -68,7 +85,11 @@ def test_grab_counts_screenshots(monkeypatch):
     from PIL import Image, ImageGrab
 
     monkeypatch.setattr(ss, "virtual_screen", lambda: (0, 0, 100, 100))
-    monkeypatch.setattr(ImageGrab, "grab", lambda bbox=None, all_screens=False: Image.new("RGBA", (100, 100)))
+    monkeypatch.setattr(
+        ImageGrab,
+        "grab",
+        lambda bbox=None, all_screens=False: Image.new("RGBA", (100, 100)),
+    )
     ss.STATS["taken"] = 0
     img, origin = ss.grab()
     assert ss.STATS["taken"] == 1 and img.mode == "RGB" and origin == (0, 0)

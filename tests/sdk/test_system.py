@@ -9,7 +9,7 @@ import pytest
 
 from edith.core.config import EdithConfig
 from edith.core.events import EventBus
-from edith.system import SystemBuilder, EdithSystem
+from edith.system import EdithSystem, SystemBuilder
 
 
 class TestEdithSystem:
@@ -361,7 +361,7 @@ class TestSystemBuilder:
         assert builder._traces is False
 
     def test_import_works(self):
-        from edith.system import SystemBuilder, EdithSystem
+        from edith.system import EdithSystem, SystemBuilder
 
         assert EdithSystem is not None
         assert SystemBuilder is not None

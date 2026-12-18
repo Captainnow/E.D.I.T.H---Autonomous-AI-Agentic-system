@@ -1,6 +1,6 @@
 """Tests for speech configuration."""
 
-from edith.core.config import SpeechConfig, EdithConfig
+from edith.core.config import EdithConfig, SpeechConfig
 
 
 def test_speech_config_defaults():

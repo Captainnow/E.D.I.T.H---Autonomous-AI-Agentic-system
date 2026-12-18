@@ -8,7 +8,7 @@ import pytest
 
 import edith
 from edith.core.config import EdithConfig
-from edith.sdk import MemoryHandle, EDITH
+from edith.sdk import EDITH, MemoryHandle
 
 
 def _make_engine(content="Hello from SDK"):

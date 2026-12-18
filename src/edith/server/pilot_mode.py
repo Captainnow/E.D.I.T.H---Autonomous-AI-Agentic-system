@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -119,11 +120,22 @@ def parse(line: str) -> tuple[str, dict[str, Any]] | None:
 # -- stop switches (Windows) ---------------------------------------------------------
 
 
+_LIVE: weakref.WeakSet = weakref.WeakSet()  # every Esc watcher running now
+
+
+def stop_all(why: str) -> None:
+    """The kill switch: every running watcher reports a stop, as Esc twice would."""
+    for w in list(_LIVE):
+        if not w.why:
+            w.why = why
+
+
 class _Stop:
     """Esc twice within a second, or the user moving the mouse, stops a run."""
 
     def __init__(self) -> None:
         self.why = ""
+        _LIVE.add(self)
         self.quiet_until = 0.0  # our own Esc presses don't count
         self.cursor: tuple[int, int] | None = None
         self._done = threading.Event()

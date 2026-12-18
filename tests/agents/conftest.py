@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.agents.fake_engine import FakeEngine
-from tests.agents.scenario_harness import FakeSystem, ScenarioHarness
 from edith.agents.executor import AgentExecutor
 from edith.agents.manager import AgentManager
 from edith.agents.scheduler import AgentScheduler
 from edith.core.events import EventBus
+from tests.agents.fake_engine import FakeEngine
+from tests.agents.scenario_harness import FakeSystem, ScenarioHarness
 
 
 @pytest.fixture

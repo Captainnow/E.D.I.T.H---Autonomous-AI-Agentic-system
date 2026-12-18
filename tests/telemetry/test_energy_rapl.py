@@ -8,13 +8,13 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.telemetry.energy_test_helpers import (
-    assert_close_sets_uninitialized,
-    assert_sample_result_basics,
-)
 from edith.telemetry.energy_rapl import (
     RaplEnergyMonitor,
     _discover_domains,
+)
+from tests.telemetry.energy_test_helpers import (
+    assert_close_sets_uninitialized,
+    assert_sample_result_basics,
 )
 
 _PLAT = "edith.telemetry.energy_rapl.platform.system"

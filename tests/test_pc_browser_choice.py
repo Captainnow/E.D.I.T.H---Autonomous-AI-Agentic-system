@@ -94,7 +94,9 @@ def test_brain_falls_back_to_the_combo_when_its_model_fails(monkeypatch):
 
     import types
 
-    monkeypatch.setattr(b, "_HTTP", types.SimpleNamespace(stream=fake_stream))  # the keep-alive pool
+    monkeypatch.setattr(
+        b, "_HTTP", types.SimpleNamespace(stream=fake_stream)
+    )  # the keep-alive pool
     gen = b._chat_stream([{"role": "user", "content": "hi"}], model="some/other-model")
     assert next(gen) == "Hi."
     assert asked == ["some/other-model", b.CLOUD_MODEL]
@@ -120,7 +122,9 @@ def test_pause_and_resume_a_reel_use_the_media_key_and_bare_calls_run():
     def routed(said):
         for p, f in b._INSTANT:
             m = p.fullmatch(said)
-            if m and (out := f(m)) is not None:  # like _instant: a None means "not now", keep looking
+            if (
+                m and (out := f(m)) is not None
+            ):  # like _instant: a None means "not now", keep looking
                 return out
         return None
 

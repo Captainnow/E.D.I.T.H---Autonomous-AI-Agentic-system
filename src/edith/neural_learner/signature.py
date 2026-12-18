@@ -31,7 +31,9 @@ def webp(img, quality: int = 85) -> bytes:
     from PIL import Image
 
     out = io.BytesIO()
-    img.convert("RGB").resize((PATCH, PATCH), Image.LANCZOS).save(out, "WEBP", quality=quality, method=4)
+    img.convert("RGB").resize((PATCH, PATCH), Image.LANCZOS).save(
+        out, "WEBP", quality=quality, method=4
+    )
     return out.getvalue()
 
 
@@ -45,7 +47,6 @@ def orb_detector(n: int):
 def orb(img) -> bytes:
     """Top-32 ORB descriptors of the crop (32 bytes each), or b"" without OpenCV."""
     try:
-        import cv2
         import numpy as np
     except Exception:
         return b""
@@ -85,10 +86,21 @@ def uia(control: Any, *, secret: bool = False) -> dict[str, Any]:
             sig["val"] = val
     parent = get(lambda: control.GetParentControl(), None)
     if parent is not None:
-        sig["parent"] = f"{get(lambda: parent.ControlTypeName)}:{get(lambda: parent.Name)[:40]}"
+        sig["parent"] = (
+            f"{get(lambda: parent.ControlTypeName)}:{get(lambda: parent.Name)[:40]}"
+        )
         try:
             same = [c for c in parent.GetChildren() if c.ControlTypeName == sig["ct"]]
-            sig["sib"] = next((i for i, c in enumerate(same) if c.NativeWindowHandle == control.NativeWindowHandle and c.Name == sig["name"] and c.AutomationId == sig["aid"]), -1)
+            sig["sib"] = next(
+                (
+                    i
+                    for i, c in enumerate(same)
+                    if c.NativeWindowHandle == control.NativeWindowHandle
+                    and c.Name == sig["name"]
+                    and c.AutomationId == sig["aid"]
+                ),
+                -1,
+            )
         except Exception:
             sig["sib"] = -1
     return {k: v for k, v in sig.items() if v not in ("", None)}

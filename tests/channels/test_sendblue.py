@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.channels.channel_test_helpers import make_common_channel_tests
 from edith.channels._stubs import ChannelStatus
 from edith.channels.sendblue import SendBlueChannel
 from edith.core.events import EventBus, EventType
 from edith.core.registry import ChannelRegistry
+from tests.channels.channel_test_helpers import make_common_channel_tests
 
 
 @pytest.fixture(autouse=True)

@@ -31,43 +31,127 @@ TOOLS = [
                 "or a website. If it is already open or minimized it is restored and brought to the front instead of "
                 "opened again. Use it before working in an app the user named that isn't in front."
             ),
-            "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+            "parameters": {
+                "type": "object",
+                "properties": {"target": {"type": "string"}},
+                "required": ["target"],
+            },
         },
     }
 ]
 NAMES = {"open_anything"}
 
 SETTINGS = {
-    "display": "display", "screen": "display", "resolution": "display", "sound": "sound", "audio": "sound",
-    "volume": "sound", "bluetooth": "bluetooth", "devices": "bluetooth", "wifi": "network-wifi",
-    "wi-fi": "network-wifi", "network": "network", "internet": "network", "vpn": "network-vpn",
-    "notifications": "notifications", "power": "powersleep", "sleep": "powersleep", "battery": "batterysaver",
-    "apps": "appsfeatures", "installed apps": "appsfeatures", "default apps": "defaultapps",
-    "startup apps": "startupapps", "startup": "startupapps", "privacy": "privacy", "camera": "privacy-webcam",
-    "microphone": "privacy-microphone", "windows update": "windowsupdate", "update": "windowsupdate",
-    "updates": "windowsupdate", "personalization": "personalization", "background": "personalization-background",
-    "wallpaper": "personalization-background", "themes": "themes", "colors": "colors", "dark mode": "colors",
-    "lock screen": "lockscreen", "mouse": "mousetouchpad", "touchpad": "devices-touchpad", "keyboard": "keyboard",
-    "printers": "printers", "date and time": "dateandtime", "time": "dateandtime", "language": "regionlanguage",
-    "storage": "storagesense", "about": "about", "accounts": "accounts", "sign-in options": "signinoptions",
-    "night light": "nightlight", "multitasking": "multitasking", "gaming": "gaming-gamebar",
-    "focus": "quiethours", "do not disturb": "quiethours", "clipboard": "clipboard", "mobile hotspot": "network-mobilehotspot",
+    "display": "display",
+    "screen": "display",
+    "resolution": "display",
+    "sound": "sound",
+    "audio": "sound",
+    "volume": "sound",
+    "bluetooth": "bluetooth",
+    "devices": "bluetooth",
+    "wifi": "network-wifi",
+    "wi-fi": "network-wifi",
+    "network": "network",
+    "internet": "network",
+    "vpn": "network-vpn",
+    "notifications": "notifications",
+    "power": "powersleep",
+    "sleep": "powersleep",
+    "battery": "batterysaver",
+    "apps": "appsfeatures",
+    "installed apps": "appsfeatures",
+    "default apps": "defaultapps",
+    "startup apps": "startupapps",
+    "startup": "startupapps",
+    "privacy": "privacy",
+    "camera": "privacy-webcam",
+    "microphone": "privacy-microphone",
+    "windows update": "windowsupdate",
+    "update": "windowsupdate",
+    "updates": "windowsupdate",
+    "personalization": "personalization",
+    "background": "personalization-background",
+    "wallpaper": "personalization-background",
+    "themes": "themes",
+    "colors": "colors",
+    "dark mode": "colors",
+    "lock screen": "lockscreen",
+    "mouse": "mousetouchpad",
+    "touchpad": "devices-touchpad",
+    "keyboard": "keyboard",
+    "printers": "printers",
+    "date and time": "dateandtime",
+    "time": "dateandtime",
+    "language": "regionlanguage",
+    "storage": "storagesense",
+    "about": "about",
+    "accounts": "accounts",
+    "sign-in options": "signinoptions",
+    "night light": "nightlight",
+    "multitasking": "multitasking",
+    "gaming": "gaming-gamebar",
+    "focus": "quiethours",
+    "do not disturb": "quiethours",
+    "clipboard": "clipboard",
+    "mobile hotspot": "network-mobilehotspot",
 }
 SAFE_SCHEMES = {
-    "ms-settings", "mailto", "spotify", "steam", "ms-windows-store", "ms-photos", "ms-clock", "calculator",
-    "zoommtg", "msteams", "whatsapp", "tg", "discord", "ms-screenclip", "ms-paint", "outlookmail", "outlookcal",
+    "ms-settings",
+    "mailto",
+    "spotify",
+    "steam",
+    "ms-windows-store",
+    "ms-photos",
+    "ms-clock",
+    "calculator",
+    "zoommtg",
+    "msteams",
+    "whatsapp",
+    "tg",
+    "discord",
+    "ms-screenclip",
+    "ms-paint",
+    "outlookmail",
+    "outlookcal",
 }
 # Known folders (Windows Known Folder IDs, so OneDrive-redirected ones are right).
 FOLDER_IDS = {
-    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}", "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
-    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
-    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}", "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
 }
-SHELL_FOLDERS = {"this pc": "shell:MyComputerFolder", "my computer": "shell:MyComputerFolder",
-                 "recycle bin": "shell:RecycleBinFolder", "startup folder": "shell:startup",
-                 "control panel": "shell:ControlPanelFolder"}
-SCRIPTS = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msi", ".scr", ".reg", ".hta", ".com", ".pif", ".jar"}
-_OPEN_INTENT = re.compile(r"\b(open|launch|start|run|go to|goto|show( me)?|bring( up)?|switch to|pull up|load|play|fire up|take me to)\b", re.I)
+SHELL_FOLDERS = {
+    "this pc": "shell:MyComputerFolder",
+    "my computer": "shell:MyComputerFolder",
+    "recycle bin": "shell:RecycleBinFolder",
+    "startup folder": "shell:startup",
+    "control panel": "shell:ControlPanelFolder",
+}
+SCRIPTS = {
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".jse",
+    ".wsf",
+    ".msi",
+    ".scr",
+    ".reg",
+    ".hta",
+    ".com",
+    ".pif",
+    ".jar",
+}
+_OPEN_INTENT = re.compile(
+    r"\b(open|launch|start|run|go to|goto|show( me)?|bring( up)?|switch to|pull up|load|play|fire up|take me to)\b",
+    re.I,
+)
 _STORE_CACHE: dict[str, Any] = {"at": 0.0, "apps": []}
 
 
@@ -75,15 +159,30 @@ def kind(target: str) -> str:
     """What *target* is: settings, uri, website, folder, path, app."""
     t = target.strip().strip('"').strip()
     low = t.lower()
-    if low.startswith("ms-settings:") or low == "settings" or low.endswith(" settings") or low.startswith("settings for "):
+    if (
+        low.startswith("ms-settings:")
+        or low == "settings"
+        or low.endswith(" settings")
+        or low.startswith("settings for ")
+    ):
         return "settings"
-    if re.match(r"^[a-z][a-z0-9+.-]{1,30}:", low) and not re.match(r"^[a-z]:[\\/]", low):
+    if re.match(r"^[a-z][a-z0-9+.-]{1,30}:", low) and not re.match(
+        r"^[a-z]:[\\/]", low
+    ):
         return "website" if low.startswith(("http://", "https://")) else "uri"
-    if low in FOLDER_IDS or low in SHELL_FOLDERS or re.sub(r"^(my|the)\s+", "", low).removesuffix(" folder") in FOLDER_IDS:
+    if (
+        low in FOLDER_IDS
+        or low in SHELL_FOLDERS
+        or re.sub(r"^(my|the)\s+", "", low).removesuffix(" folder") in FOLDER_IDS
+    ):
         return "folder"
     if re.search(r"[\\/]|^~|%[a-z_]+%|^[a-z]:", low):
         return "path"
-    if " " not in t and re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", low) and not Path(os.path.expandvars(t)).suffix.lower() in {".exe", ".lnk"}:
+    if (
+        " " not in t
+        and re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", low)
+        and Path(os.path.expandvars(t)).suffix.lower() not in {".exe", ".lnk"}
+    ):
         return "website"
     return "app"
 
@@ -92,7 +191,9 @@ def settings_uri(target: str) -> str:
     low = target.strip().lower()
     if low.startswith("ms-settings:"):
         return low
-    page = re.sub(r"^settings for |^(windows |the |my )|( settings| page)$", "", low).strip()
+    page = re.sub(
+        r"^settings for |^(windows |the |my )|( settings| page)$", "", low
+    ).strip()
     page = re.sub(r"( settings| page)$", "", page).strip()
     if page in ("", "settings", "windows"):
         return "ms-settings:"
@@ -123,12 +224,24 @@ def known_folder(name: str) -> Path:
         from ctypes import wintypes as w
 
         class GUID(ctypes.Structure):
-            _fields_ = [("d1", w.DWORD), ("d2", w.WORD), ("d3", w.WORD), ("d4", ctypes.c_ubyte * 8)]
+            _fields_ = [
+                ("d1", w.DWORD),
+                ("d2", w.WORD),
+                ("d3", w.WORD),
+                ("d4", ctypes.c_ubyte * 8),
+            ]
 
         u = uuid.UUID(FOLDER_IDS[key])
-        g = GUID(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+        g = GUID(
+            u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:])
+        )
         out = ctypes.c_wchar_p()
-        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
+        if (
+            ctypes.windll.shell32.SHGetKnownFolderPath(
+                ctypes.byref(g), 0, None, ctypes.byref(out)
+            )
+            == 0
+        ):
             path = Path(out.value)
             ctypes.windll.ole32.CoTaskMemFree(out)
             return path
@@ -149,8 +262,12 @@ def _windows() -> list[tuple[int, str, str, str]]:
 
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     def each(hwnd, _lp):
-        if u32.IsWindowVisible(hwnd) and u32.GetWindowTextLengthW(hwnd) and not dc._ours(hwnd) \
-                and not u32.GetWindowLongW(hwnd, -20) & 0x80:  # skip tool windows
+        if (
+            u32.IsWindowVisible(hwnd)
+            and u32.GetWindowTextLengthW(hwnd)
+            and not dc._ours(hwnd)
+            and not u32.GetWindowLongW(hwnd, -20) & 0x80
+        ):  # skip tool windows
             title, exe = dc.window_info(hwnd)
             cls = ctypes.create_unicode_buffer(64)
             u32.GetClassNameW(hwnd, cls, 64)
@@ -204,14 +321,28 @@ def store_apps() -> list[dict[str, str]]:
     """Every app in the Start menu, Store apps included (Get-StartApps), cached 10 min."""
     if time.monotonic() - _STORE_CACHE["at"] < 600 and _STORE_CACHE["apps"]:
         return _STORE_CACHE["apps"]
-    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    exe = (
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    )
     try:
         out = subprocess.run(
-            [str(exe), "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
-            capture_output=True, text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            [
+                str(exe),
+                "-NoProfile",
+                "-Command",
+                "Get-StartApps | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout
         data = json.loads(out or "[]")
-        apps = [{"name": a["Name"], "id": a["AppID"]} for a in (data if isinstance(data, list) else [data])]
+        apps = [
+            {"name": a["Name"], "id": a["AppID"]}
+            for a in (data if isinstance(data, list) else [data])
+        ]
     except Exception:
         apps = []
     _STORE_CACHE.update(at=time.monotonic(), apps=apps)
@@ -222,7 +353,9 @@ def best_app(key: str, apps: list[dict[str, str]]) -> dict[str, str] | None:
     names = {a["name"].lower(): a for a in apps}
     if key in names:
         return names[key]
-    starts = [a for n, a in names.items() if n.startswith(key + " ") or n.startswith(key)]
+    starts = [
+        a for n, a in names.items() if n.startswith(key + " ") or n.startswith(key)
+    ]
     if starts:
         return min(starts, key=lambda a: len(a["name"]))
     near = difflib.get_close_matches(key, list(names), n=1, cutoff=0.78)
@@ -252,12 +385,17 @@ def open_anything(target: str, said: str = "") -> str | dict[str, Any]:
     if k == "website":
         from edith.server import pc_control
 
-        return pc_control.run("open_website", {"url_or_search": target}, said or f"open {target}")
+        return pc_control.run(
+            "open_website", {"url_or_search": target}, said or f"open {target}"
+        )
     if k == "uri":
         scheme = target.split(":", 1)[0].lower()
         if scheme not in SAFE_SCHEMES:
-            return {"confirm": f"I'd like to open the link {target[:80]}. Say yes to open it, or cancel.",
-                    "action": "open_url", "args": {"url": target}}
+            return {
+                "confirm": f"I'd like to open the link {target[:80]}. Say yes to open it, or cancel.",
+                "action": "open_url",
+                "args": {"url": target},
+            }
         _start(target)
         return f"Opened {target.split(':', 1)[0]}."
     if k == "folder":
@@ -276,7 +414,11 @@ def _open_path(p: Path, said: str) -> str | dict[str, Any]:
         return f"I can't find {p}."
     if p.is_dir():
         name = p.name or str(p)
-        if hwnd := _existing(lambda t, e, c: e == "explorer" and c == "CabinetWClass" and t.lower() == name.lower()):
+        if hwnd := _existing(
+            lambda t, e, c: (
+                e == "explorer" and c == "CabinetWClass" and t.lower() == name.lower()
+            )
+        ):
             _focus(hwnd)
             return f"{name} was already open; I brought it to the front."
         _start(str(p))
@@ -284,18 +426,34 @@ def _open_path(p: Path, said: str) -> str | dict[str, Any]:
         return f"Opened the {name} folder."
     ext = p.suffix.lower()
     if ext in SCRIPTS:  # could run anything: always the user's call
-        return {"confirm": f"{p.name} is a script or installer. Say yes to run it, or cancel.",
-                "action": "open_path", "args": {"path": str(p)}}
+        return {
+            "confirm": f"{p.name} is a script or installer. Say yes to run it, or cancel.",
+            "action": "open_path",
+            "args": {"path": str(p)},
+        }
     if ext == ".exe" and p.stem.lower() not in said.lower():
-        return {"confirm": f"I'd like to run {p.name}. Say yes to run it, or cancel.",
-                "action": "open_path", "args": {"path": str(p)}}
+        return {
+            "confirm": f"I'd like to run {p.name}. Say yes to run it, or cancel.",
+            "action": "open_path",
+            "args": {"path": str(p)},
+        }
     stem = p.stem.lower()
     exe_name = stem if ext == ".exe" else ""
-    if hwnd := _existing(lambda t, e, c: (exe_name and e == exe_name) or (not exe_name and len(stem) >= 3 and stem in t.lower())):
+    if hwnd := _existing(
+        lambda t, e, c: (
+            (exe_name and e == exe_name)
+            or (not exe_name and len(stem) >= 3 and stem in t.lower())
+        )
+    ):
         _focus(hwnd)
         return f"{p.name} was already open; I brought it to the front."
     _start(str(p))
-    _wait_front(lambda t, e, c: (exe_name and e == exe_name) or (not exe_name and len(stem) >= 3 and stem in t.lower()))
+    _wait_front(
+        lambda t, e, c: (
+            (exe_name and e == exe_name)
+            or (not exe_name and len(stem) >= 3 and stem in t.lower())
+        )
+    )
     return f"Opened {p.name}."
 
 
@@ -308,10 +466,18 @@ def open_app(target: str, said: str = "") -> str:
         dc = importlib.import_module("edith.server.desktop_control")
     except (ImportError, AttributeError, OSError):  # not on Windows
         dc = None
-    key = re.sub(r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()).strip()
-    exe = getattr(dc, "_APPS", {}).get(key, pc_control._ALIASES.get(key, key)).removesuffix(".exe")
+    key = re.sub(
+        r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
+    ).strip()
+    exe = (
+        getattr(dc, "_APPS", {})
+        .get(key, pc_control._ALIASES.get(key, key))
+        .removesuffix(".exe")
+    )
     # Already open (even minimized)? Restore it rather than start another copy.
-    if not re.search(r"\bnew\b|\banother\b", said or "", re.I) and (hwnd := pc_control._running(key)):
+    if not re.search(r"\bnew\b|\banother\b", said or "", re.I) and (
+        hwnd := pc_control._running(key)
+    ):
         minimized = _is_minimized(hwnd)
         if dc is not None:
             dc.focus(hwnd)  # ShowWindow(SW_RESTORE) + SetForegroundWindow
@@ -326,9 +492,13 @@ def open_app(target: str, said: str = "") -> str:
         _start(str(lnks[key]))
         _wait_front(matches)
         return f"Opened {lnks[key].stem}."
-    if app := best_app(key, store_apps()):  # Store apps and everything else in the Start menu
+    if app := best_app(
+        key, store_apps()
+    ):  # Store apps and everything else in the Start menu
         _start(f"shell:AppsFolder\\{app['id']}")
-        _wait_front(lambda t, e, c: matches(t, e, c) or app["name"].lower() in t.lower())
+        _wait_front(
+            lambda t, e, c: matches(t, e, c) or app["name"].lower() in t.lower()
+        )
         return f"Opened {app['name']}."
     hit = next((p for n, p in lnks.items() if key in n), None)
     if hit:

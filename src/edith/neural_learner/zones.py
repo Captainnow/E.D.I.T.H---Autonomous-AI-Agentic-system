@@ -26,14 +26,24 @@ _LEFT_TYPES = {"TreeControl", "TreeItemControl"}
 _POPUP_TYPES = {"MenuControl", "ToolTipControl"}
 
 
-def classify(rx: float, ry: float, *, control_type: str = "", popup: bool = False, ancestors: tuple[str, ...] = ()) -> str:
+def classify(
+    rx: float,
+    ry: float,
+    *,
+    control_type: str = "",
+    popup: bool = False,
+    ancestors: tuple[str, ...] = (),
+) -> str:
     """rx, ry: the point inside the app window, 0..1 from its top-left corner."""
     path = " ".join(ancestors).lower()
     if popup or control_type in _POPUP_TYPES or "popup" in path or "dropdown" in path:
         return "floating_modal_or_dropdown"
     if ry < 0.12 or "ribbon" in path or (control_type in _TOP_TYPES and ry < 0.3):
         return "top_menubar_or_ribbon"
-    if ry > 0.86 or any(w in path for w in ("timeline", "terminal", "status bar", "statusbar", "console")):
+    if ry > 0.86 or any(
+        w in path
+        for w in ("timeline", "terminal", "status bar", "statusbar", "console")
+    ):
         return "bottom_timeline_or_terminal"
     if rx < 0.2 or control_type in _LEFT_TYPES:
         return "left_browser_or_tree"
@@ -54,10 +64,21 @@ def zone_box(zone: str, win: tuple[int, int, int, int]) -> tuple[int, int, int, 
         "right_inspector_or_properties": (0.68, 0.05, 1, 1),
         "bottom_timeline_or_terminal": (0, 0.7, 1, 1),
     }.get(zone, (0, 0, 1, 1))
-    return (int(l + frac[0] * w), int(t + frac[1] * h), int(l + frac[2] * w), int(t + frac[3] * h))
+    return (
+        int(l + frac[0] * w),
+        int(t + frac[1] * h),
+        int(l + frac[2] * w),
+        int(t + frac[3] * h),
+    )
 
 
 def badge(zone: str, label: str, clicks: int = 1, gesture: str = "click") -> str:
     """The live HUD badge, e.g. "[Ribbon: Create > Extrude] • 2x"."""
-    tail = f" • {clicks}x" if gesture == "click" and clicks > 1 else "" if gesture == "click" else f" • {gesture}"
+    tail = (
+        f" • {clicks}x"
+        if gesture == "click" and clicks > 1
+        else ""
+        if gesture == "click"
+        else f" • {gesture}"
+    )
     return f"[{SHORT.get(zone, 'Workspace')}: {label or '?'}]{tail}"

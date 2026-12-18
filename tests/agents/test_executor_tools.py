@@ -9,8 +9,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.agents.fake_engine import FakeEngine
-from tests.agents.scenario_harness import FakeSystem
 from edith.agents._stubs import AgentResult
 from edith.agents.executor import AgentExecutor
 from edith.agents.manager import AgentManager
@@ -21,6 +19,8 @@ from edith.core.events import EventBus, EventType
 from edith.core.registry import AgentRegistry, ToolRegistry
 from edith.core.types import Role, ToolResult
 from edith.tools._stubs import BaseTool, ToolSpec
+from tests.agents.fake_engine import FakeEngine
+from tests.agents.scenario_harness import FakeSystem
 
 
 class _CapturingToolAgent:

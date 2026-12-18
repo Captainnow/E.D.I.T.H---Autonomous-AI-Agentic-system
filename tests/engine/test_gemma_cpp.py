@@ -343,7 +343,7 @@ class TestGemmaCppDiscovery:
         assert _HOST_MAP["gemma_cpp"] is None
 
     def test_make_engine_passes_config(self) -> None:
-        from edith.core.config import GemmaCppEngineConfig, EdithConfig
+        from edith.core.config import EdithConfig, GemmaCppEngineConfig
         from edith.core.registry import EngineRegistry
         from edith.engine._discovery import _make_engine
         from edith.engine.gemma_cpp import GemmaCppEngine

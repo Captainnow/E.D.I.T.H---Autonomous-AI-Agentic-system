@@ -400,7 +400,9 @@ def _edith_change_log_isolated(tmp_path_factory, monkeypatch):
 
     from edith.server import self_report
 
-    home = tmp_path_factory.mktemp("edith-log")  # its own folder: tests may check tmp_path is empty
+    home = tmp_path_factory.mktemp(
+        "edith-log"
+    )  # its own folder: tests may check tmp_path is empty
     log = home / "upgrades.json"
     shutil.copy(self_report.FILE, log)
     monkeypatch.setattr(self_report, "FILE", log)

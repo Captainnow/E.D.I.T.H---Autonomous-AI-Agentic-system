@@ -95,7 +95,7 @@ class TestOptimizeConfig:
     """Tests for OptimizeConfig in EdithConfig."""
 
     def test_optimize_config_in_edith_config(self):
-        from edith.core.config import OptimizeConfig, EdithConfig
+        from edith.core.config import EdithConfig, OptimizeConfig
 
         cfg = EdithConfig()
         assert isinstance(cfg.optimize, OptimizeConfig)

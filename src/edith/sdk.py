@@ -12,7 +12,7 @@ from edith.core.config import EdithConfig, load_config
 from edith.core.events import EventBus
 from edith.core.types import Message, Role
 from edith.engine._discovery import get_engine
-from edith.system import SystemBuilder, EdithSystem
+from edith.system import EdithSystem, SystemBuilder
 from edith.telemetry.instrumented_engine import InstrumentedEngine
 from edith.telemetry.store import TelemetryStore
 

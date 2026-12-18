@@ -199,7 +199,4 @@ def test_hotwords_reach_the_model_only_when_set(monkeypatch):
         assert "hotwords" not in mock_model.transcribe.call_args.kwargs
         monkeypatch.setenv("EDITH_STT_HOTWORDS", " EDITH, OmniRoute ")
         backend.transcribe(b"x")
-        assert (
-            mock_model.transcribe.call_args.kwargs["hotwords"]
-            == "EDITH, OmniRoute"
-        )
+        assert mock_model.transcribe.call_args.kwargs["hotwords"] == "EDITH, OmniRoute"

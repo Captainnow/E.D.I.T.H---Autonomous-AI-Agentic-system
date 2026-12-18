@@ -49,7 +49,7 @@ class SentenceStream:
             if not m:
                 return out
             piece = strip_markdown(m.group(1))
-            self.pending = self.pending[m.end():]
+            self.pending = self.pending[m.end() :]
             if piece:
                 out.append(piece)
                 self.first = False

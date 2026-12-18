@@ -39,7 +39,9 @@ logger = logging.getLogger(__name__)
 # TLS handshake to the provider (~0.2-0.5 s each).
 _HTTP = httpx.Client(
     timeout=httpx.Timeout(60, read=20),
-    limits=httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=90),
+    limits=httpx.Limits(
+        max_connections=10, max_keepalive_connections=5, keepalive_expiry=90
+    ),
 )
 _RETRY_STATUS = {429, 500, 502, 503}  # busy or briefly down: worth one quick retry
 _RETRY_MAX_WAIT = 4.0  # longer waits (an exhausted quota) fall back instead
@@ -65,7 +67,7 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     head = limit * 2 // 3
-    return f"{text[:head]}\n... [{len(text) - limit} characters cut] ...\n{text[-(limit - head):]}"
+    return f"{text[:head]}\n... [{len(text) - limit} characters cut] ...\n{text[-(limit - head) :]}"
 
 
 def _compact(convo: list[dict[str, Any]]) -> None:
@@ -79,7 +81,11 @@ def _fallback_provider() -> str | None:
     """A second provider for when the first is down or out of quota
     (EDITH_FALLBACK_PROVIDER, e.g. nvidia), if its key is set."""
     name = os.environ.get("EDITH_FALLBACK_PROVIDER", "").strip().lower()
-    if not name or name not in PROVIDERS or name == os.environ.get("EDITH_PROVIDER", "").strip().lower():
+    if (
+        not name
+        or name not in PROVIDERS
+        or name == os.environ.get("EDITH_PROVIDER", "").strip().lower()
+    ):
         return None
     from edith.server.cloud_router import _load_keys
 
@@ -92,7 +98,13 @@ def _plain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for m in messages:
         if m.get("tool_calls"):
-            m = {**m, "tool_calls": [{k: v for k, v in c.items() if k != "extra_content"} for c in m["tool_calls"]]}
+            m = {
+                **m,
+                "tool_calls": [
+                    {k: v for k, v in c.items() if k != "extra_content"}
+                    for c in m["tool_calls"]
+                ],
+            }
         out.append(m)
     return out
 
@@ -104,7 +116,9 @@ def _stream(url: str, body: dict[str, Any], headers: dict[str, str]):
         with _HTTP.stream("POST", url, json=body, headers=headers) as r:
             if r.status_code >= 400:  # say why the provider refused, not just the code
                 r.read()
-                logger.warning("Brain provider said %s: %s", r.status_code, r.text[:800])
+                logger.warning(
+                    "Brain provider said %s: %s", r.status_code, r.text[:800]
+                )
                 if attempt == 0 and headers and r.status_code in _RETRY_STATUS:
                     wait = _retry_wait(r)
                     if wait is not None:
@@ -157,7 +171,9 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
-def _endpoint(model: str, provider: str | None = None) -> tuple[str, dict[str, str], str]:
+def _endpoint(
+    model: str, provider: str | None = None
+) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider EDITH_PROVIDER names
     (or `provider`, for the fallback one)."""
     name = (provider or os.environ.get("EDITH_PROVIDER", "")).strip().lower()
@@ -608,10 +624,11 @@ def _modules() -> tuple[Any, ...]:
     ]
     if desktop_control_enabled():
         from edith.neural_learner import tools as learned_skills
-        from edith.server import desktop_control
+        from edith.server import desktop_control, whatsapp
 
         modules.insert(2, desktop_control)
         modules.append(learned_skills)
+        modules.append(whatsapp)
     if _bugbounty_enabled():
         from edith.server import bugbounty
 
@@ -674,7 +691,10 @@ def _gemini_signed(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             first = calls[0]
             google = (first.get("extra_content") or {}).get("google") or {}
             if not google.get("thought_signature"):
-                signed = {**first, "extra_content": {"google": {"thought_signature": _SKIP_SIG}}}
+                signed = {
+                    **first,
+                    "extra_content": {"google": {"thought_signature": _SKIP_SIG}},
+                }
                 m = {**m, "tool_calls": [signed, *calls[1:]]}
         out.append(m)
     return out
@@ -695,7 +715,11 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     try:
         t = time.time()
         r = _HTTP.post(url, json=body, headers=headers, timeout=60)
-        if r.status_code in _RETRY_STATUS and headers and (wait := _retry_wait(r)) is not None:
+        if (
+            r.status_code in _RETRY_STATUS
+            and headers
+            and (wait := _retry_wait(r)) is not None
+        ):
             time.sleep(wait)
             r = _HTTP.post(url, json=body, headers=headers, timeout=60)
         r.raise_for_status()
@@ -708,7 +732,12 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
             logger.warning("Cloud brain failed (%s); trying %s", exc, fb)
             try:
                 url, headers, model = _endpoint(CLOUD_MODEL, fb)
-                r = _HTTP.post(url, json={**body, "model": model, "messages": _plain(messages)}, headers=headers, timeout=60)
+                r = _HTTP.post(
+                    url,
+                    json={**body, "model": model, "messages": _plain(messages)},
+                    headers=headers,
+                    timeout=60,
+                )
                 r.raise_for_status()
                 return r.json()["choices"][0]["message"]
             except Exception as exc2:
@@ -754,7 +783,9 @@ def _chat_stream(  # -> Generator[str, None, dict]
             body["messages"] = _plain(messages)
     content, calls, t = "", {}, time.time()
     try:
-        with _stream(url, body, headers) as r:  # read timeout 20 s: a stalled model hands over
+        with _stream(
+            url, body, headers
+        ) as r:  # read timeout 20 s: a stalled model hands over
             r.raise_for_status()
             for line in r.iter_lines():
                 if not line.startswith("data:"):
@@ -794,21 +825,29 @@ def _chat_stream(  # -> Generator[str, None, dict]
                         slot["function"]["name"] or fn.get("name") or ""
                     )
                     slot["function"]["arguments"] += fn.get("arguments") or ""
-                    if tc.get("extra_content"):  # Gemini's thought_signature: send back as is
+                    if tc.get(
+                        "extra_content"
+                    ):  # Gemini's thought_signature: send back as is
                         slot["extra_content"] = tc["extra_content"]
     except Exception as exc:
         if content or calls:
             raise
         if model != CLOUD_MODEL:
             logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
-            return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort, provider))
+            return (
+                yield from _chat_stream(
+                    messages, own_browser, CLOUD_MODEL, effort, provider
+                )
+            )
         fb = None if provider else _fallback_provider()
         if fb:
             logger.warning("Cloud brain stream failed (%s); trying %s", exc, fb)
             from edith.server import self_report
 
             self_report.note("fallbacks")
-            return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort, fb))
+            return (
+                yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort, fb)
+            )
         logger.warning(
             "Cloud brain stream failed (%s); using local %s without tools",
             exc,
@@ -834,10 +873,16 @@ def _chat_stream(  # -> Generator[str, None, dict]
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
+    from edith.server import kill_switch
+
+    if why := kill_switch.killed(conv):  # began before the kill switch: never acts
+        return f"Not done: {why}"
     result = _run_tool_raw(conv, name, args, said)
     from edith.server import focus_session
 
-    focus_session.after_tool(name, args, result)  # opening/acting in a window focuses it
+    focus_session.after_tool(
+        name, args, result
+    )  # opening/acting in a window focuses it
     from edith.server import self_report
 
     self_report.note("tools")
@@ -1214,7 +1259,7 @@ def _learn(m: re.Match[str]) -> str | None:
 
 
 def _learn_this(m: re.Match[str]) -> str | None:
-    """"No, learn how to do this": learn the step that just went wrong, as a correction."""
+    """ "No, learn how to do this": learn the step that just went wrong, as a correction."""
     from edith.neural_learner import session
 
     if not desktop_control_enabled():
@@ -1231,8 +1276,13 @@ def _while_learning(action: str):
 
         if not session.active():
             return None  # not learning: let the words mean what they normally do
-        return {"save": session.save, "pause": lambda: session.pause(True),
-                "play": lambda: session.pause(False), "cancel": session.cancel}[action]()
+        return {
+            "save": session.save,
+            "pause": lambda: session.pause(True),
+            "play": lambda: session.pause(False),
+            "cancel": session.cancel,
+            "undo": session.undo,
+        }[action]()
 
     return act
 
@@ -1265,11 +1315,16 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         _while_learning("save"),
     ),
     (
-        re.compile(r"(pause|hold on|wait)( the)?( (recording|learning))?( please)?[.!]?", re.I),
+        re.compile(
+            r"(pause|hold on|wait)( the)?( (recording|learning))?( please)?[.!]?", re.I
+        ),
         _while_learning("pause"),
     ),
     (
-        re.compile(r"(resume|continue|play|carry on|go on)( the)?( (recording|learning))?( please)?[.!]?", re.I),
+        re.compile(
+            r"(resume|continue|play|carry on|go on)( the)?( (recording|learning))?( please)?[.!]?",
+            re.I,
+        ),
         _while_learning("play"),
     ),
     (
@@ -1278,6 +1333,13 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
             re.I,
         ),
         _while_learning("cancel"),
+    ),
+    (
+        re.compile(
+            r"(undo|scratch|remove|delete|drop)( that| the last( step| click| one)?| last( step| click)?)?( please)?[.!]?",
+            re.I,
+        ),
+        _while_learning("undo"),
     ),
     (
         re.compile(
@@ -1657,7 +1719,11 @@ def _focused_page(conv: str, said: str, focused: str) -> str:
     ][:3]
     return (
         f"{page}\n"
-        + (f"The user's words name these items exactly: {'; '.join(exact)}.\n" if exact else "")
+        + (
+            f"The user's words name these items exactly: {'; '.join(exact)}.\n"
+            if exact
+            else ""
+        )
         + f"That is the page open in the user's focused window ({focused}) now. To click an "
         "item, call desktop_click with its number as id (leave app empty). The numbers are only "
         "ids (#1 is often the site's logo). If what the user means isn't in this list, call "
@@ -1780,6 +1846,9 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     if assistant_tools.is_own_echo(last):  # the mic caught EDITH (either app)
         logger.info("Ignored EDITH's own voice: %s", last[:80])
         return
+    from edith.server import kill_switch
+
+    kill_switch.begin(conv)  # from here, a kill stops this reply wherever it is
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
         draft = None
@@ -1787,6 +1856,18 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         done = _approved(conv, draft, last)
         if done is not None:
             yield done
+            return
+    if desktop_control_enabled():
+        # WhatsApp: typed into the chat, confirmed word for word, sent only on "send".
+        from edith.server import whatsapp
+
+        try:
+            wa = whatsapp.handle(last)
+        except Exception:
+            logger.exception("WhatsApp flow failed")
+            wa = "Something went wrong with WhatsApp, so nothing was sent."
+        if wa is not None:
+            yield wa
             return
 
     # Focus session (before the instant shortcuts, so "scroll down" hits it too): the window the user is working in gets every command until they
@@ -1817,14 +1898,35 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         return
     from edith.neural_learner import session as learning
 
-    learning.note_command(conv, last)  # so "No, learn how to do this" knows what "this" was
+    if learning.active():
+        # Teaching: what you say is the skill's narration, never a command to act on
+        # (pause / save / cancel were handled above as instant commands).
+        yield learning.narrate(last)
+        return
+    if desktop_control_enabled():
+        # A command that *is* a taught skill runs it straight away, with the user's new
+        # words typed in place of the taught ones; the model is not asked to pick it.
+        from edith.neural_learner import tools as learned_skills
+
+        try:
+            ran = learned_skills.direct(last)
+        except Exception:
+            logger.exception("taught skill failed to start")
+            ran = None
+        if ran is not None:
+            logger.warning("edith taught skill -> %s", ran[:160])
+            yield ran
+            return
+
+    learning.note_command(
+        conv, last
+    )  # so "No, learn how to do this" knows what "this" was
 
     from edith.server import pilot_mode
 
     if pilot_mode.active() and desktop_control_enabled():
         yield from pilot_mode.run(conv, last)
         return
-
 
     from edith.server import assistant_tools
 
@@ -1838,9 +1940,15 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         if facts
         else ""
     )
+    from edith.server import presence
+
+    mood_note = presence.note_user(
+        last
+    )  # her mood, a greeting after time away, your day
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_skills_hint(last)}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{_skills_hint(last)}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
+        + (f" {mood_note}" if mood_note else ""),
     }
     said_before = [
         m["content"]
@@ -1883,6 +1991,8 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         live = None
     if focused:
         convo.append({"role": "system", "content": focus_session.note(focused)})
+    if live and "Tool failed" in live:
+        presence.outcome(False)
     if live and not re.search(r'Tool failed|"error"|:\n\[\]$', live):
         yield {"type": "effort", "level": "normal", "round": 0}
         logger.warning("edith prefetch -> %s", live[:160].replace("\n", " "))
@@ -1923,14 +2033,23 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     # with none, the model took #1 (the site logo) on Amazon 5/5; "low" on the first
     # round only fixed that (4/5) without slowing the clicks that follow.
     page_task = bool(live) and "page open in the user's" in live
+    from edith.server import kill_switch
+
     for _ in range(
         12
     ):  # bounded tool rounds (the model often does one click per round)
+        if why := kill_switch.killed(conv):
+            yield (" " if shown else "") + why
+            return
         gen = _chat_stream(
             convo, own_browser, effort="low" if page_task and rounds == 0 else None
         )
         buf, live, muted = "", False, False
         while True:
+            if kill_switch.killed(conv):
+                gen.close()
+                yield (" " if shown or live else "") + kill_switch.WHY
+                return
             try:
                 delta = next(gen)
             except StopIteration as stop:
@@ -2011,7 +2130,9 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         from edith.server import task_runner
 
         if not mine["task"] and not task_runner.running():
-            task_runner.start(conv)  # acting now: runs to the end, only Esc twice stops it
+            task_runner.start(
+                conv
+            )  # acting now: runs to the end, only Esc twice stops it
             mine["task"] = True
         convo.append(
             {
@@ -2035,13 +2156,18 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
                 args = json.loads(fn.get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
-            if mine["task"] and (why := task_runner.stopped()):
+            if (why := kill_switch.killed(conv)) or (
+                mine["task"] and (why := task_runner.stopped())
+            ):
                 from edith.server import self_report
 
                 self_report.note("stopped")
                 yield (" " if shown else "") + why
                 return
-            if fn.get("name") == "desktop_keys" and "esc" in str(args.get("keys", "")).lower():
+            if (
+                fn.get("name") == "desktop_keys"
+                and "esc" in str(args.get("keys", "")).lower()
+            ):
                 task_runner.ignore_own_esc()  # EDITH's own Esc never counts as the user's
             yield {"type": "tool", "name": fn.get("name", ""), "phase": "start"}
             if fn.get("name", "").startswith("browser_") and not own_browser:
@@ -2228,7 +2354,11 @@ def _detached(conv: str, messages: list[dict[str, Any]]):
             for item in gen:
                 if task_runner.running() and task_runner.STATE["conv"] == conv:
                     had_task = True
-                if not gone.is_set() and not q.empty() and time.time() - q.queue[0][0] > GONE_AFTER_S:
+                if (
+                    not gone.is_set()
+                    and not q.empty()
+                    and time.time() - q.queue[0][0] > GONE_AFTER_S
+                ):
                     gone.set()
                 if gone.is_set():
                     if not had_task:
@@ -2303,8 +2433,12 @@ def edith_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespons
                     yield event_frame({"type": "tool", "name": "look", "phase": "end"})
                 logger.info("Vision mode saw: %s", seen[:160])
                 messages = vision_mode.with_view(messages, seen)
-            from edith.server import task_runner
+            from edith.server import kill_switch, task_runner
 
+            if kill_switch.is_kill(str(last)):
+                # "Stop everything": never queued behind the task it has to stop.
+                yield kill_switch.fire("voice")
+                return
             if task_runner.running():
                 # Busy with a task: this (latest) command waits and runs right after.
                 yield task_runner.queue(req.conversation_id, messages)
@@ -2387,6 +2521,42 @@ def edith_pilot(request: Request, on: bool) -> dict[str, Any]:
     from edith.server import pilot_mode
 
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
+
+
+@edith_router.post("/v1/edith/kill")
+def edith_kill(request: Request) -> dict[str, Any]:
+    """The kill switch (HUD's Stop all, the tray): stop every task at once."""
+    _check(request)
+    from edith.server import kill_switch
+
+    return {"say": kill_switch.fire("hud"), "at": kill_switch.STATE["at"]}
+
+
+@edith_router.post("/v1/edith/learn")
+def edith_learn(request: Request, action: str, task: str = "") -> dict[str, Any]:
+    """The HUD's Learn button: start (with what to learn), pause, play, save, cancel."""
+    _check(request)
+    from edith.neural_learner import session
+
+    if action == "start":
+        if not desktop_control_enabled():
+            say = "Learning mode needs desktop control, which is off or not on Windows here."
+        else:
+            say = session.start(session.task_name(task) if task.strip() else "")
+    elif action in ("pause", "play"):
+        say = session.pause(action == "pause")
+    elif action == "save":
+        say = session.save()
+    elif action == "cancel":
+        say = session.cancel()
+    elif action == "undo":
+        say = session.undo()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="action must be start, pause, play, undo, save or cancel",
+        )
+    return {"say": say, **session.status()}
 
 
 @edith_router.post("/v1/edith/sentinel")
@@ -2710,6 +2880,44 @@ def edith_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any]
     return {"ok": True}
 
 
+def _task_on() -> bool:
+    """Something is acting on the PC now: a task, Pilot or a learning recording."""
+    from edith.server import pilot_mode, task_runner
+
+    try:
+        from edith.neural_learner import session
+
+        learning = session.active()
+    except Exception:
+        learning = False
+    return task_runner.running() or bool(pilot_mode.STATE.get("on")) or learning
+
+
+def _confirm_wait() -> bool:
+    """EDITH is waiting for the user's yes (a risky action) or "send it" (WhatsApp)."""
+    now = time.time()
+    if any(now - d.get("ts", now) <= PENDING_SECONDS for d in _DRAFTS.values()):
+        return True
+    from edith.server import whatsapp
+
+    return whatsapp.pending()
+
+
+def _kill_at() -> float:
+    from edith.server import kill_switch
+
+    return kill_switch.STATE["at"]
+
+
+def _learn_status() -> dict[str, Any]:
+    try:
+        from edith.neural_learner import session
+
+        return session.status()
+    except Exception:
+        return {"on": False}
+
+
 def _focus_label() -> str:
     try:
         from edith.server import focus_session
@@ -2737,7 +2945,7 @@ def edith_events(
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from edith import owner_lock
-    from edith.server import pilot_mode, sentinel_mode
+    from edith.server import pilot_mode, presence, sentinel_mode
 
     return {
         "events": assistant_tools.pop_events() if take else [],
@@ -2756,6 +2964,11 @@ def edith_events(
         "pilot_since": pilot_mode.STATE["since"],
         "pilot_took": pilot_mode.STATE["took"],
         "owner_lock": owner_lock.locked(),
+        "mood": presence.current_mood(),
+        "learn": _learn_status(),
+        "task_on": _task_on(),
+        "kill_at": _kill_at(),
+        "confirm_wait": _confirm_wait(),
     }
 
 

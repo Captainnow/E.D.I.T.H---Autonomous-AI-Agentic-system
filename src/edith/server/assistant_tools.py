@@ -385,12 +385,12 @@ def start() -> None:
         from edith.server import screen_sight
 
         if removed := screen_sight.cleanup():
-            logger.warning("Removed %d leftover screenshot file(s) at start-up", removed)
+            logger.warning(
+                "Removed %d leftover screenshot file(s) at start-up", removed
+            )
     except Exception:
         pass
-    threading.Thread(
-        target=_warm_vision, name="edith-warm-vision", daemon=True
-    ).start()
+    threading.Thread(target=_warm_vision, name="edith-warm-vision", daemon=True).start()
 
 
 # -- calendar ---------------------------------------------------------------------
@@ -463,7 +463,9 @@ def read_screen(question: str) -> str:
 
         with auto.UIAutomationInitializerInThread():
             win = auto.ControlFromHandle(front)
-            if win is not None and any(e.password for e in dc._snapshot(win, fresh=True)):
+            if win is not None and any(
+                e.password for e in dc._snapshot(win, fresh=True)
+            ):
                 return "A password box is on screen, so I won't take a picture of it."
         # Only the active top window: never other apps or the rest of the desktop.
         box = screen_sight.window_rect(front) or screen_sight.monitor_rect(front)

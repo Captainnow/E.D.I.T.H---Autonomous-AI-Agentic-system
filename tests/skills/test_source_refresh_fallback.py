@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from edith.cli import cli
-from edith.core.config import SkillSourceConfig, EdithConfig
+from edith.core.config import EdithConfig, SkillSourceConfig
 from edith.skills.sources.github import GitHubResolver
 from edith.skills.sources.hermes import HermesResolver
 from edith.skills.sources.openclaw import OpenClawResolver

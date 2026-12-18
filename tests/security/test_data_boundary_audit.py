@@ -5,7 +5,6 @@ import os
 
 import pytest
 
-from tests.tools.test_tool_registration import EXPECTED_TOOLS as EXPECTED_BUILTIN_TOOLS
 from edith.core.config import EdithConfig, load_config
 from edith.security.data_boundary_audit import (
     API_KEY_ENV_VARS,
@@ -27,6 +26,7 @@ from edith.security.data_boundary_audit import (
     WEB_SEARCH_TOOLS,
     build_data_boundary_report,
 )
+from tests.tools.test_tool_registration import EXPECTED_TOOLS as EXPECTED_BUILTIN_TOOLS
 
 EXPECTED_BROWSER_TOOLS = {
     "browser_navigate",

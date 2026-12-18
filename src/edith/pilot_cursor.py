@@ -82,8 +82,18 @@ def _api():
     g32 = ctypes.WinDLL("gdi32", use_last_error=True)
     u32.GetDC.argtypes, u32.GetDC.restype = [w.HWND], w.HDC
     u32.CreateWindowExW.argtypes = [
-        w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        ctypes.c_int, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID,
+        w.DWORD,
+        w.LPCWSTR,
+        w.LPCWSTR,
+        w.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        w.HWND,
+        w.HMENU,
+        w.HINSTANCE,
+        w.LPVOID,
     ]
     u32.CreateWindowExW.restype = w.HWND
     u32.GetDpiForWindow.argtypes, u32.GetDpiForWindow.restype = [w.HWND], w.UINT
@@ -94,13 +104,25 @@ def _api():
     u32.TranslateMessage.argtypes = [ctypes.POINTER(w.MSG)]
     u32.DispatchMessageW.argtypes = [ctypes.POINTER(w.MSG)]
     u32.UpdateLayeredWindow.argtypes = [
-        w.HWND, w.HDC, ctypes.POINTER(w.POINT), ctypes.POINTER(w.SIZE), w.HDC,
-        ctypes.POINTER(w.POINT), w.COLORREF, ctypes.POINTER(_Blend), w.DWORD,
+        w.HWND,
+        w.HDC,
+        ctypes.POINTER(w.POINT),
+        ctypes.POINTER(w.SIZE),
+        w.HDC,
+        ctypes.POINTER(w.POINT),
+        w.COLORREF,
+        ctypes.POINTER(_Blend),
+        w.DWORD,
     ]
     u32.UpdateLayeredWindow.restype = w.BOOL
     g32.CreateCompatibleDC.argtypes, g32.CreateCompatibleDC.restype = [w.HDC], w.HDC
     g32.CreateDIBSection.argtypes = [
-        w.HDC, ctypes.POINTER(_BMI), w.UINT, ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD,
+        w.HDC,
+        ctypes.POINTER(_BMI),
+        w.UINT,
+        ctypes.POINTER(ctypes.c_void_p),
+        w.HANDLE,
+        w.DWORD,
     ]
     g32.CreateDIBSection.restype = w.HBITMAP
     g32.SelectObject.argtypes, g32.SelectObject.restype = [w.HDC, w.HGDIOBJ], w.HGDIOBJ

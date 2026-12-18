@@ -396,7 +396,10 @@ def apply(said: str) -> str:
     try:  # every change goes in EDITH's own change log, so it can tell you about it
         from edith.server import self_report
 
-        self_report.record(_job["request"][:80], f"Built and checked by my own self-development: {_job['request']}")
+        self_report.record(
+            _job["request"][:80],
+            f"Built and checked by my own self-development: {_job['request']}",
+        )
     except Exception:
         pass
     return "Applied to my running code. Say restart yourself to load it."

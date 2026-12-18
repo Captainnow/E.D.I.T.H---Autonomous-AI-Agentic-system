@@ -11,12 +11,33 @@ from __future__ import annotations
 
 import re
 
-_GENERIC = {"", "active", "current", "this", "it", "here", "window", "this window", "the window",
-            "the app", "this app", "front", "foreground"}
+_GENERIC = {
+    "",
+    "active",
+    "current",
+    "this",
+    "it",
+    "here",
+    "window",
+    "this window",
+    "the window",
+    "the app",
+    "this app",
+    "front",
+    "foreground",
+}
 
 
 def _norm(app: str) -> str:
-    return re.sub(r"^(the|my)\s+|\s+(browser|app|application|program|window)$", "", (app or "").lower().strip()).removesuffix(".exe").strip()
+    return (
+        re.sub(
+            r"^(the|my)\s+|\s+(browser|app|application|program|window)$",
+            "",
+            (app or "").lower().strip(),
+        )
+        .removesuffix(".exe")
+        .strip()
+    )
 
 
 def names_for(app: str) -> set[str]:
@@ -33,7 +54,9 @@ def names_for(app: str) -> set[str]:
 def named(app: str, said: str) -> bool:
     """Did the user name this app in what they just said?"""
     s = (said or "").lower()
-    return any(len(n) >= 3 and re.search(rf"\b{re.escape(n)}\b", s) for n in names_for(app))
+    return any(
+        len(n) >= 3 and re.search(rf"\b{re.escape(n)}\b", s) for n in names_for(app)
+    )
 
 
 def front_matches(app: str, hwnd: int) -> bool:

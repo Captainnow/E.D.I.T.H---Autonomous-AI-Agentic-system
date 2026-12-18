@@ -9,6 +9,7 @@ import tomllib
 from edith.core.config import (
     AgentConfig,
     ChannelConfig,
+    EdithConfig,
     EngineConfig,
     GpuInfo,
     HardwareInfo,
@@ -17,7 +18,6 @@ from edith.core.config import (
     SandboxConfig,
     SchedulerConfig,
     SecurityConfig,
-    EdithConfig,
     WhatsAppBaileysChannelConfig,
     generate_default_toml,
     load_config,

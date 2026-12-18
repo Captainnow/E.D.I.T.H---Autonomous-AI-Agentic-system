@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 from edith.agents._stubs import AgentResult, ToolUsingAgent
 from edith.core.config import (
     CapabilitiesConfig,
-    SecurityConfig,
     EdithConfig,
+    SecurityConfig,
 )
 from edith.core.events import EventBus
 from edith.core.registry import AgentRegistry

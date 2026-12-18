@@ -9,8 +9,9 @@ import types
 
 import pytest
 
-from edith.server import assistant_tools, task_runner as tr
+from edith.server import assistant_tools
 from edith.server import edith_brain as b
+from edith.server import task_runner as tr
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +50,9 @@ def test_a_task_keeps_going_when_the_app_stops_listening(monkeypatch):
     assert next(reader) == "step 0. "
     reader.close()  # the user spoke over EDITH: the app dropped this answer
     assert _wait(lambda: len(done) == 5), "the task finished anyway"
-    assert _wait(lambda: any("step 4" in e["text"] for e in assistant_tools._EVENTS)), "its answer is spoken later"
+    assert _wait(lambda: any("step 4" in e["text"] for e in assistant_tools._EVENTS)), (
+        "its answer is spoken later"
+    )
 
 
 def test_plain_talk_stops_when_the_user_speaks_over_it(monkeypatch):
@@ -79,13 +82,23 @@ def test_plain_talk_stops_when_the_user_speaks_over_it(monkeypatch):
 
 def test_only_the_latest_waiting_command_runs_after_the_task(monkeypatch):
     ran = []
-    monkeypatch.setattr(b, "reply_events", lambda conv, m: iter([f"did {m[-1]['content']}"]) if not ran.append(m[-1]["content"]) else iter([]))
+    monkeypatch.setattr(
+        b,
+        "reply_events",
+        lambda conv, m: (
+            iter([f"did {m[-1]['content']}"])
+            if not ran.append(m[-1]["content"])
+            else iter([])
+        ),
+    )
     tr.start("a")
     assert "right after" in tr.queue("a", [{"role": "user", "content": "open notepad"}])
     tr.queue("a", [{"role": "user", "content": "play music"}])  # newer: replaces it
     tr.finish()
     assert _wait(lambda: ran == ["play music"])
-    assert _wait(lambda: any(e["text"] == "did play music" for e in assistant_tools._EVENTS))
+    assert _wait(
+        lambda: any(e["text"] == "did play music" for e in assistant_tools._EVENTS)
+    )
 
 
 def test_esc_twice_stops_a_task_between_steps(monkeypatch):
@@ -104,28 +117,52 @@ def test_esc_twice_stops_a_task_between_steps(monkeypatch):
     def stream(convo, *a, **k):
         if False:
             yield ""
-        return {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "1", "type": "function", "function": {"name": "system_status", "arguments": "{}"}},
-            {"id": "2", "type": "function", "function": {"name": "system_status", "arguments": "{}"}},
-        ]}
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "1",
+                    "type": "function",
+                    "function": {"name": "system_status", "arguments": "{}"},
+                },
+                {
+                    "id": "2",
+                    "type": "function",
+                    "function": {"name": "system_status", "arguments": "{}"},
+                },
+            ],
+        }
 
     monkeypatch.setattr(b, "_run_tool", run_tool)
     monkeypatch.setattr(b, "_chat_stream", stream)
-    out = "".join(x for x in b.reply_events("t", [{"role": "user", "content": "check the system twice"}]) if isinstance(x, str))
+    out = "".join(
+        x
+        for x in b.reply_events(
+            "t", [{"role": "user", "content": "check the system twice"}]
+        )
+        if isinstance(x, str)
+    )
     assert tools == ["system_status"] and "Esc twice" in out
     assert not tr.running(), "the task ended cleanly"
 
 
 def test_speech_does_not_stop_a_running_task_it_waits(monkeypatch):
     """While a task runs, a new spoken command is answered with 'I'll do that right after'."""
-    from fastapi.testclient import TestClient
     from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
     monkeypatch.setattr(b, "_check", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(b.edith_router)
     tr.start("desktop")
-    r = TestClient(app).post("/v1/edith/reply/stream", json={"conversation_id": "desktop", "messages": [{"role": "user", "content": "open spotify"}]})
+    r = TestClient(app).post(
+        "/v1/edith/reply/stream",
+        json={
+            "conversation_id": "desktop",
+            "messages": [{"role": "user", "content": "open spotify"}],
+        },
+    )
     assert "right after" in r.text and tr.running()
     assert tr._NEXT["messages"][-1]["content"] == "open spotify"
 
@@ -138,12 +175,20 @@ def dc(monkeypatch):
     from edith.server import focus_session as fs
 
     stub = types.SimpleNamespace(
-        PIN={"hwnd": 0}, LAST={"hwnd": 0}, _BROWSERS={"msedge", "brave"},
+        PIN={"hwnd": 0},
+        LAST={"hwnd": 0},
+        _BROWSERS={"msedge", "brave"},
         _user32=types.SimpleNamespace(IsWindow=lambda h: True),
-        keys=[], closed=[],
+        keys=[],
+        closed=[],
     )
-    stub.window_info = lambda h: {1: ("Mysore - Wikipedia - Brave", "brave"), 2: ("Spotify", "spotify")}[h]
-    stub.execute = lambda action, args: stub.keys.append((stub.PIN["hwnd"], args["keys"])) or "Pressed"
+    stub.window_info = lambda h: {
+        1: ("Mysore - Wikipedia - Brave", "brave"),
+        2: ("Spotify", "spotify"),
+    }[h]
+    stub.execute = lambda action, args: (
+        stub.keys.append((stub.PIN["hwnd"], args["keys"])) or "Pressed"
+    )
     stub.close_window = lambda h: stub.closed.append(h) or True
     monkeypatch.setattr(fs, "_dc", lambda: stub)
     fs.clear()
@@ -151,14 +196,25 @@ def dc(monkeypatch):
     fs.clear()
 
 
-@pytest.mark.parametrize("said", ["close it", "Close this tab.", "close the video", "close this window please", "ok close it"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "close it",
+        "Close this tab.",
+        "close the video",
+        "close this window please",
+        "ok close it",
+    ],
+)
 def test_close_this_phrases(dc, said):
     _stub, fs = dc
     fs.set_focus("browser", 1, site="wikipedia.org", title="Mysore - Wikipedia - Brave")
     assert fs.is_close_this(said)
 
 
-@pytest.mark.parametrize("said", ["close spotify", "close all the tabs on the left", "closed captions on"])
+@pytest.mark.parametrize(
+    "said", ["close spotify", "close all the tabs on the left", "closed captions on"]
+)
 def test_not_close_this(dc, said):
     _stub, fs = dc
     fs.set_focus("browser", 1, site="wikipedia.org", title="Mysore - Wikipedia - Brave")
@@ -195,4 +251,6 @@ def test_a_finished_task_nobody_read_is_spoken(monkeypatch):
     monkeypatch.setattr(b, "reply_events", task)
     reader = b._detached("c", [])
     assert next(reader) == "Pinging. "  # the reader stops here but is never closed
-    assert _wait(lambda: any("Average time" in e["text"] for e in assistant_tools._EVENTS), 5)
+    assert _wait(
+        lambda: any("Average time" in e["text"] for e in assistant_tools._EVENTS), 5
+    )

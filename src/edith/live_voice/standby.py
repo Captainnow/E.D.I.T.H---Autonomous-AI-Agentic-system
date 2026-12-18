@@ -27,7 +27,9 @@ class StandbyGate:
     def disarm(self) -> None:
         self.armed = False
 
-    def tick(self, *, user_speaking: bool, edith_speaking: bool, executing: bool) -> bool:
+    def tick(
+        self, *, user_speaking: bool, edith_speaking: bool, executing: bool
+    ) -> bool:
         """Call often. Returns True once, when the window runs out (enter standby)."""
         now = self.clock()
         if user_speaking or edith_speaking or executing:

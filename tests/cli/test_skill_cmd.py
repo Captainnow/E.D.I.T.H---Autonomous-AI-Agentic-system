@@ -137,7 +137,7 @@ class TestSkillSearchCommand:
         assert result.exit_code == 0
 
     def test_search_no_sources_configured(self) -> None:
-        from edith.core.config import SkillsConfig, EdithConfig
+        from edith.core.config import EdithConfig, SkillsConfig
 
         cfg = EdithConfig()
         cfg.skills = SkillsConfig(sources=[])
@@ -150,9 +150,9 @@ class TestSkillSearchCommand:
         from pathlib import Path as _P
 
         from edith.core.config import (
+            EdithConfig,
             SkillsConfig,
             SkillSourceConfig,
-            EdithConfig,
         )
         from edith.skills.sources.base import ResolvedSkill
 
@@ -220,9 +220,9 @@ class TestSkillSourcesCommand:
         from unittest.mock import patch
 
         from edith.core.config import (
+            EdithConfig,
             SkillsConfig,
             SkillSourceConfig,
-            EdithConfig,
         )
 
         cfg = EdithConfig()

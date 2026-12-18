@@ -46,15 +46,19 @@ def test_events_shuts_down_after_interface_closes(monkeypatch):
     app.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
 
     shutdowns = []
-    monkeypatch.setattr(app, "shutdown", lambda: shutdowns.append(1) or setattr(app, "done", True))
+    monkeypatch.setattr(
+        app, "shutdown", lambda: shutdowns.append(1) or setattr(app, "done", True)
+    )
     monkeypatch.setattr(edith_desktop, "_hud_window", lambda: 0)
     monkeypatch.setattr(edith_desktop, "float_hud", lambda *_a: None)
 
-    responses = iter([
-        {"hud_active": True, "hud_listening": False, "events": []},
-        {"hud_active": False, "hud_listening": False, "events": []},
-        {"hud_active": False, "hud_listening": False, "events": []},
-    ])
+    responses = iter(
+        [
+            {"hud_active": True, "hud_listening": False, "events": []},
+            {"hud_active": False, "hud_listening": False, "events": []},
+            {"hud_active": False, "hud_listening": False, "events": []},
+        ]
+    )
     monkeypatch.setattr(
         edith_desktop.httpx,
         "get",

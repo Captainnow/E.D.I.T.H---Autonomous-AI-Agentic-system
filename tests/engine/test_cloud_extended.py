@@ -7,7 +7,6 @@ from unittest import mock
 
 import pytest
 
-from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 from edith.core.registry import EngineRegistry
 from edith.core.types import Message, Role
 from edith.engine._base import EngineConnectionError
@@ -21,6 +20,7 @@ from edith.engine.cloud import (
     _is_google_model,
     estimate_cost,
 )
+from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 
 def _make_cloud_engine(monkeypatch: pytest.MonkeyPatch) -> CloudEngine:

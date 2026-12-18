@@ -23,9 +23,7 @@ def approved(monkeypatch):
     monkeypatch.setattr(edith_brain, "_instant", lambda *a: None)
     monkeypatch.setattr(edith_brain, "_prefetch", lambda *a: None)
     monkeypatch.setattr(edith_brain, "_chat_stream", chat_stream)
-    monkeypatch.setattr(
-        edith_brain, "_approved", lambda *a: calls.append(a) or "Done."
-    )
+    monkeypatch.setattr(edith_brain, "_approved", lambda *a: calls.append(a) or "Done.")
     monkeypatch.setattr(assistant_tools, "memory_facts", lambda: [])
     edith_brain._DRAFTS.clear()
 

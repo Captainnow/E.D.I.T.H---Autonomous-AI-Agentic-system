@@ -162,7 +162,9 @@ def score(audio: np.ndarray) -> float | None:
 
 # Mid-conversation (a reply right after EDITH spoke to the owner) short answers like
 # "yes, close it" score lower: less speech to compare. The bar there is lower.
-FOLLOW_UP_THRESHOLD = float(os.environ.get("EDITH_VOICE_ID_FOLLOW_UP", str(round(THRESHOLD * 0.7, 2))))
+FOLLOW_UP_THRESHOLD = float(
+    os.environ.get("EDITH_VOICE_ID_FOLLOW_UP", str(round(THRESHOLD * 0.7, 2)))
+)
 
 
 def is_owner(audio: np.ndarray, follow_up: bool = False) -> bool:
@@ -174,5 +176,10 @@ def is_owner(audio: np.ndarray, follow_up: bool = False) -> bool:
         return True
     bar = FOLLOW_UP_THRESHOLD if follow_up else THRESHOLD
     if s is not None:
-        log.info("Voice ID score %.2f (threshold %.2f%s)", s, bar, ", follow-up" if follow_up else "")
+        log.info(
+            "Voice ID score %.2f (threshold %.2f%s)",
+            s,
+            bar,
+            ", follow-up" if follow_up else "",
+        )
     return s is None or s >= bar

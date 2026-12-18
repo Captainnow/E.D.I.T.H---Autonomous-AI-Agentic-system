@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from tests.agents.fake_engine import FakeEngine
 from edith.agents.executor import AgentExecutor
 from edith.agents.manager import AgentManager
 from edith.agents.scheduler import AgentScheduler
 from edith.core.events import EventBus
+from tests.agents.fake_engine import FakeEngine
 
 
 @dataclass(slots=True)

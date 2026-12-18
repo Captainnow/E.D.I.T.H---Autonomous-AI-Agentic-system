@@ -96,7 +96,9 @@ def finish() -> None:
         except Exception:
             pass
     if nxt and time.time() - nxt["ts"] < NEXT_MAX_AGE:
-        threading.Thread(target=_run_next, args=(nxt,), daemon=True, name="edith-next").start()
+        threading.Thread(
+            target=_run_next, args=(nxt,), daemon=True, name="edith-next"
+        ).start()
 
 
 def queue(conv: str, messages: list[dict[str, Any]]) -> str:
@@ -111,7 +113,9 @@ def _run_next(nxt: dict[str, Any]) -> None:
 
     try:
         text = "".join(
-            x for x in edith_brain.reply_events(nxt["conv"], nxt["messages"]) if isinstance(x, str)
+            x
+            for x in edith_brain.reply_events(nxt["conv"], nxt["messages"])
+            if isinstance(x, str)
         ).strip()
     except Exception:
         logger.warning("Waiting command failed", exc_info=True)

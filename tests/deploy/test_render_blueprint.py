@@ -109,9 +109,7 @@ def test_docker_and_compose_command_overrides_remain_edith_subcommands(
         "--port",
         "8000",
     ]
-    assert (
-        _run_fake_edith(tmp_path, [*entrypoint, *default_command]) == default_command
-    )
+    assert _run_fake_edith(tmp_path, [*entrypoint, *default_command]) == default_command
     assert (
         _run_fake_edith(tmp_path, [*entrypoint, *compose_override]) == compose_override
     )

@@ -19,7 +19,14 @@ from typing import Any
 
 IDLE_S = 20 * 60  # a focus nobody used for this long is dropped
 
-STATE: dict[str, Any] = {"app": "", "site": "", "hwnd": 0, "title": "", "since": 0.0, "last": 0.0}
+STATE: dict[str, Any] = {
+    "app": "",
+    "site": "",
+    "hwnd": 0,
+    "title": "",
+    "since": 0.0,
+    "last": 0.0,
+}
 
 # "open the first video" acts inside the window; "open Spotify" switches away.
 _SWITCH = re.compile(
@@ -39,17 +46,69 @@ _RELEASE = re.compile(
     r"(tab|window|app|page))\b",
     re.I,
 )
-_SITE = re.compile(r"\b[\w-]+\.(com|org|net|in|io|co|dev|ai|app|me|tv|gov|edu)\b|\bwebsite\b|\bnew tab\b", re.I)
+_SITE = re.compile(
+    r"\b[\w-]+\.(com|org|net|in|io|co|dev|ai|app|me|tv|gov|edu)\b|\bwebsite\b|\bnew tab\b",
+    re.I,
+)
 _SITES = {
-    "youtube", "google", "gmail", "github", "instagram", "facebook", "whatsapp", "twitter",
-    "linkedin", "reddit", "amazon", "flipkart", "netflix", "hotstar", "spotify", "chatgpt",
-    "claude", "gemini", "wikipedia", "maps", "drive", "outlook", "notion", "discord", "telegram",
+    "youtube",
+    "google",
+    "gmail",
+    "github",
+    "instagram",
+    "facebook",
+    "whatsapp",
+    "twitter",
+    "linkedin",
+    "reddit",
+    "amazon",
+    "flipkart",
+    "netflix",
+    "hotstar",
+    "spotify",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "wikipedia",
+    "maps",
+    "drive",
+    "outlook",
+    "notion",
+    "discord",
+    "telegram",
 }
 _APP_WORDS = {
-    "edge", "chrome", "browser", "notepad", "calculator", "paint", "explorer", "file explorer",
-    "files", "settings", "task manager", "terminal", "cmd", "command prompt", "powershell",
-    "vs code", "vscode", "visual studio code", "control panel", "word", "excel", "powerpoint",
-    "teams", "zoom", "vlc", "camera", "photos", "store", "calendar", "mail", "clock",
+    "edge",
+    "chrome",
+    "browser",
+    "notepad",
+    "calculator",
+    "paint",
+    "explorer",
+    "file explorer",
+    "files",
+    "settings",
+    "task manager",
+    "terminal",
+    "cmd",
+    "command prompt",
+    "powershell",
+    "vs code",
+    "vscode",
+    "visual studio code",
+    "control panel",
+    "word",
+    "excel",
+    "powerpoint",
+    "teams",
+    "zoom",
+    "vlc",
+    "camera",
+    "photos",
+    "store",
+    "calendar",
+    "mail",
+    "clock",
 }
 # about the PC or world, not the window: answered normally while the focus stays
 _ABOUT_WINDOW = re.compile(
@@ -98,7 +157,11 @@ def describe() -> str:
     """'YouTube in Edge', for the model and the HUD."""
     if not active():
         return ""
-    title = STATE["title"].removesuffix(" - Microsoft\u200b Edge").removesuffix(" - Microsoft Edge")
+    title = (
+        STATE["title"]
+        .removesuffix(" - Microsoft\u200b Edge")
+        .removesuffix(" - Microsoft Edge")
+    )
     title = title.removesuffix(" - Google Chrome")
     where = title or STATE["site"] or STATE["app"]
     app = STATE["app"]
@@ -152,7 +215,11 @@ def intent(said: str) -> str:
 
 def about_window(said: str) -> bool:
     """Is this command for the focused window (vs. a question about something else)?"""
-    return not (_QUESTION.match(said) and not _ABOUT_WINDOW.search(said) and not _ACTION.search(said))
+    return not (
+        _QUESTION.match(said)
+        and not _ABOUT_WINDOW.search(said)
+        and not _ACTION.search(said)
+    )
 
 
 def engage(said: str) -> str | None:
@@ -219,7 +286,10 @@ def _resolve() -> int:
         return 0
 
 
-_FAILED = re.compile(r"^(Tool failed|Unknown|I can't|I couldn't|Couldn't|Not available|Refused|Skipped|Stopped|Owner lock)", re.I)
+_FAILED = re.compile(
+    r"^(Tool failed|Unknown|I can't|I couldn't|Couldn't|Not available|Refused|Skipped|Stopped|Owner lock)",
+    re.I,
+)
 
 
 def after_tool(name: str, args: dict[str, Any], result: Any) -> None:
@@ -232,8 +302,14 @@ def after_tool(name: str, args: dict[str, Any], result: Any) -> None:
         if name == "open_website":
             raw = str(args.get("url_or_search") or "").strip().lower()
             looks_url = bool(raw) and "." in raw.split()[0] and " " not in raw
-            host = re.sub(r"^https?://", "", raw).split("/")[0].removeprefix("www.") if looks_url else "google"
-            set_focus("browser", 0, site=host)  # its window is found when the next command comes
+            host = (
+                re.sub(r"^https?://", "", raw).split("/")[0].removeprefix("www.")
+                if looks_url
+                else "google"
+            )
+            set_focus(
+                "browser", 0, site=host
+            )  # its window is found when the next command comes
         elif name == "open_app":
             set_focus(str(args.get("name", "")).strip(), 0)
         elif name in ("close_app",):
@@ -241,7 +317,11 @@ def after_tool(name: str, args: dict[str, Any], result: Any) -> None:
         elif name.startswith("desktop_"):
             dc = _dc()
             hwnd = dc.LAST["hwnd"]
-            if name == "desktop_keys" and str(args.get("keys", "")).lower() in ("ctrl+w", "alt+f4", "ctrl+shift+w"):
+            if name == "desktop_keys" and str(args.get("keys", "")).lower() in (
+                "ctrl+w",
+                "alt+f4",
+                "ctrl+shift+w",
+            ):
                 clear()
                 return
             if hwnd:

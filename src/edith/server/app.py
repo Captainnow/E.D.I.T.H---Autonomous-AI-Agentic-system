@@ -483,13 +483,15 @@ def create_app(
     app.include_router(research_router)
     app.include_router(analytics_router)
     from edith import edith_voice
-    from edith.server import app_tracker, assistant_tools
+    from edith.server import app_tracker, assistant_tools, kill_switch, presence
     from edith.server.edith_brain import edith_router
 
     app.include_router(edith_router)
     edith_voice.warm()  # first spoken reply otherwise waits on scipy's import
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
+    presence.start()  # mood + break / late-night / focus nudges (Windows)
+    kill_switch.watch()  # the kill signal file: works even if routes don't answer
     include_all_routes(app)
 
     # Restore SendBlue channel bindings from database on startup

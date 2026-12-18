@@ -24,7 +24,7 @@ def rms(x: np.ndarray) -> float:
 
 
 def frames(chunk: np.ndarray, size: int = FRAME) -> list[np.ndarray]:
-    return [chunk[i:i + size] for i in range(0, len(chunk) - size + 1, size)]
+    return [chunk[i : i + size] for i in range(0, len(chunk) - size + 1, size)]
 
 
 class SileroVAD:
@@ -38,7 +38,9 @@ class SileroVAD:
 
         opts = ort.SessionOptions()
         opts.inter_op_num_threads = opts.intra_op_num_threads = 1
-        self.sess = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+        self.sess = ort.InferenceSession(
+            str(path), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
         self.reset()
 
     def reset(self) -> None:
@@ -52,12 +54,12 @@ class SileroVAD:
         self.buf = np.concatenate([self.buf, pcm16.astype(np.float32) / 32768.0])
         while len(self.buf) >= self.WINDOW:
             x = self.buf[: self.WINDOW][None, :]
-            self.buf = self.buf[self.WINDOW:]
+            self.buf = self.buf[self.WINDOW :]
             inp = np.concatenate([self.context, x], axis=1)
             out, self.state = self.sess.run(
                 None, {"input": inp, "state": self.state, "sr": np.array(SR, np.int64)}
             )
-            self.context = inp[:, -self.CONTEXT:]
+            self.context = inp[:, -self.CONTEXT :]
             self.prob = float(out.reshape(-1)[0])
         return self.prob
 
@@ -65,7 +67,11 @@ class SileroVAD:
     def load(cls) -> "SileroVAD | None":
         from edith.core.paths import get_config_dir
 
-        path = Path(os.environ.get("EDITH_VAD_MODEL", get_config_dir() / "models" / "silero_vad.onnx"))
+        path = Path(
+            os.environ.get(
+                "EDITH_VAD_MODEL", get_config_dir() / "models" / "silero_vad.onnx"
+            )
+        )
         if not path.is_file():
             return None
         try:

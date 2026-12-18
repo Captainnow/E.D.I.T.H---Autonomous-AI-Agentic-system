@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from edith.core.config import (
     AgentConfig,
+    EdithConfig,
     HardwareInfo,
     ServerConfig,
-    EdithConfig,
     generate_default_toml,
 )
 

@@ -30,8 +30,15 @@ def test_copies_data_renames_files_and_keys(tmp_path):
     assert lm.migrate(home, user_home=tmp_path) == old
     names = sorted(p.name for p in home.iterdir())
     assert names == sorted(
-        ["voiceid", "edith.db", "edith-look.json", "edith_history.jsonl",
-         "cloud-keys.env", "voices", "neural_skills"]
+        [
+            "voiceid",
+            "edith.db",
+            "edith-look.json",
+            "edith_history.jsonl",
+            "cloud-keys.env",
+            "voices",
+            "neural_skills",
+        ]
     )
     assert (home / "voiceid" / "owner.npy").read_bytes() == b"print"
     env = (home / "cloud-keys.env").read_text()

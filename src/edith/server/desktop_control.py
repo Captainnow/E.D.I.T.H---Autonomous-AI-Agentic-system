@@ -143,6 +143,8 @@ def _secret_window(app: str) -> str | None:
         return None
     name = getattr(win, "Name", "") or ""
     return name if win is not None and _SECRET_WINDOW.search(name) else None
+
+
 _RISKY_KEYS = {
     "alt+f4",
     "ctrl+w",
@@ -337,7 +339,11 @@ def type_text(text: str) -> None:
 # The window the user is working in (focus_session pins it): every desktop tool acts
 # on this exact window, not just any window of the same app, until it is unpinned.
 PIN: dict[str, int] = {"hwnd": 0}
-LAST: dict[str, int] = {"hwnd": 0}  # the window the last desktop tool acted on
+LAST: dict[str, float] = {
+    "hwnd": 0,
+    "at": 0.0,
+}  # the window the last desktop tool acted on
+SWITCH_GUARD_S = 90  # within a task: typing never follows the user to another window
 
 
 def window_info(hwnd: int) -> tuple[str, str]:
@@ -413,7 +419,7 @@ def _window(app: str) -> Any:
             hwnd = _find_hwnd(want, _APPS.get(want, want))
     if not hwnd:
         return None
-    LAST["hwnd"] = hwnd
+    LAST["hwnd"], LAST["at"] = hwnd, time.monotonic()
     return auto.ControlFromHandle(hwnd)
 
 
@@ -452,6 +458,48 @@ def _front() -> int:
     return found[0] if found else fg
 
 
+def _whatsapp_guard(args: dict[str, Any]) -> str | None:
+    """Enter in a WhatsApp message box sends it: only the WhatsApp flow may do that,
+    after the user confirmed the exact text and said send."""
+    import uiautomation as auto
+
+    combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
+    if combo not in ("enter", "return", "ctrl+enter", "shift+enter"):
+        return None
+    if "whatsapp" not in window_info(_front())[0].lower():
+        return None
+    focused = auto.GetFocusedControl()
+    if focused is None or not re.match(r"type a message", focused.Name or "", re.I):
+        return None  # e.g. Enter in WhatsApp's search box opens a chat: fine
+    return (
+        "Refused: Enter would send this WhatsApp message. Use whatsapp_message: it types the "
+        "text, has the user confirm it word for word, and sends only when they say send."
+    )
+
+
+def _switched_away() -> str | None:
+    """Why typing must not go to the window in front: the user switched to another
+    window (a chat, an editor) while EDITH was working in one. Without this a task's
+    next keystrokes landed in whatever the user had just clicked."""
+    last = int(LAST.get("hwnd") or 0)
+    if not last or time.monotonic() - LAST.get("at", 0.0) > SWITCH_GUARD_S:
+        return None
+    front = _front()
+    if not front or front == last:
+        return None
+    if not _user32.IsWindow(last) or not _user32.IsWindowVisible(last):
+        return None  # that window closed: the one in front is the natural next
+    now, was = (
+        window_info(front)[0] or "another window",
+        window_info(last)[0] or "the app",
+    )
+    return (
+        f"Stopped: the window in front is now \u201c{now}\u201d, not \u201c{was}\u201d that I was "
+        "working in, so I didn't type there. Tell the user; to go on, bring that window back, "
+        "or read this one (desktop_elements) if the user wants it used."
+    )
+
+
 def app_window(app: str) -> int | None:
     """The app's own window if it is already open (never a browser tab that only
     mentions it), so "open Calculator" can reuse it instead of starting another."""
@@ -470,13 +518,16 @@ def switch_to_tab(site: str) -> bool:
         return False
     import uiautomation as auto
 
-    for hwnd in _windows(_BROWSERS):
-        win = auto.ControlFromHandle(hwnd)
-        for e in _snapshot(win, fresh=True):
-            if e.type == "TabItem" and name in e.name.lower():
-                focus(hwnd)
-                click_at(e.x, e.y)
-                return True
+    # Called from worker threads (pc_control, focus_session): UI Automation needs COM
+    # set up on *this* thread, or it fails with "CoInitialize has not been called".
+    with auto.UIAutomationInitializerInThread():
+        for hwnd in _windows(_BROWSERS):
+            win = auto.ControlFromHandle(hwnd)
+            for e in _snapshot(win, fresh=True):
+                if e.type == "TabItem" and name in e.name.lower():
+                    focus(hwnd)
+                    click_at(e.x, e.y)
+                    return True
     return False
 
 
@@ -789,16 +840,24 @@ def _locate(win: Any, target: str) -> tuple[Any, list[Any]]:
     vision model's own box, each vision answer checked before it counts. Only this
     window's picture is used, never logged. Returns (hit or None, close alternatives)."""
     r = win.BoundingRectangle
-    box = screen_sight.clamp((r.left, r.top, r.right, r.bottom), screen_sight.virtual_screen())
-    marks = [e for e in _snapshot(win, fresh=True, unnamed=True) if e.type != "Heading"][:150]
-    focus(win.NativeWindowHandle)  # the picture is of the screen: another app may cover it
+    box = screen_sight.clamp(
+        (r.left, r.top, r.right, r.bottom), screen_sight.virtual_screen()
+    )
+    marks = [
+        e for e in _snapshot(win, fresh=True, unnamed=True) if e.type != "Heading"
+    ][:150]
+    focus(
+        win.NativeWindowHandle
+    )  # the picture is of the screen: another app may cover it
     CURSOR["hidden"] = True  # Pilot's cursor must not be in the picture
     time.sleep(0.3)
     try:
         img, origin = screen_sight.grab(box)
     finally:
         CURSOR["hidden"] = False
-    return screen_sight.locate(img, origin, target, marks, where=f" of the window “{win.Name}”")
+    return screen_sight.locate(
+        img, origin, target, marks, where=f" of the window “{win.Name}”"
+    )
 
 
 def _point(win: Any, app: str, args: dict[str, Any]) -> Any:
@@ -892,6 +951,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if use:
             if window_lock.bring_forward(use) is None:
                 return f"I can't see a window for {use}. Is it open? (open_anything can open it.)"
+            LAST["hwnd"] = 0  # the user named this app: switching to it is intended
         app = ""  # from here on: the window in front
         args = {**args, "app": ""}
         if name in ("desktop_type", "desktop_keys") and (secret := _secret_window(app)):
@@ -899,6 +959,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 f"Refused: “{secret}” shows a file with keys or passwords, so I won't type or "
                 "press keys in it. Tell the user, and suggest a new, empty window for this."
             )
+        if name in ("desktop_type", "desktop_keys") and (moved := _switched_away()):
+            return moved
+        if name == "desktop_keys" and (held := _whatsapp_guard(args)):
+            return held
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
             if combo in _RISKY_KEYS:

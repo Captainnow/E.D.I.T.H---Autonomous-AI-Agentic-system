@@ -16,7 +16,9 @@ from typing import Any
 
 MAX_BYTES = 10_000
 WINDOW = 25
-_STOP = set("a an the to how do does this that it in on of for my me please learn lets let's let us can you and with by".split())
+_STOP = set(
+    "a an the to how do does this that it in on of for my me please learn lets let's let us can you and with by".split()
+)
 _LOCK = threading.Lock()
 
 
@@ -31,7 +33,11 @@ def path() -> Path:
 
 
 def tokens(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _STOP and len(w) > 1}
+    return {
+        w
+        for w in re.findall(r"[a-z0-9]+", text.lower())
+        if w not in _STOP and len(w) > 1
+    }
 
 
 def load() -> list[dict[str, Any]]:
@@ -90,7 +96,9 @@ def record_run(skill_id: str, ok: bool) -> None:
         _save(entries)
 
 
-def match(command: str, app: str = "", k: int = 3, floor: float = 0.34) -> list[tuple[float, dict[str, Any]]]:
+def match(
+    command: str, app: str = "", k: int = 3, floor: float = 0.34
+) -> list[tuple[float, dict[str, Any]]]:
     """Skills that may be a step of *command*, best first."""
     want = tokens(command)
     if not want:
@@ -108,6 +116,10 @@ def match(command: str, app: str = "", k: int = 3, floor: float = 0.34) -> list[
             score += 0.15
         if e.get("corrective") and e.get("for") and tokens(e["for"]) & want:
             score += 0.2
+        if (
+            said := tokens(e.get("said", "")) & want - common
+        ):  # words narrated while teaching
+            score += min(0.15, 0.05 * len(said))
         score *= 0.5 + 0.5 * weight(e)
         if score >= floor:
             out.append((round(score, 3), e))

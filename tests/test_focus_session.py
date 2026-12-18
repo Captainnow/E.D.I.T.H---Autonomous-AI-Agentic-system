@@ -42,8 +42,17 @@ def dc(monkeypatch):
 
 @pytest.mark.parametrize(
     "said",
-    ["open the first video", "play the second one", "full screen", "open comments",
-     "search vira vira song", "pause it", "scroll down", "go to the next song", "like this video"],
+    [
+        "open the first video",
+        "play the second one",
+        "full screen",
+        "open comments",
+        "search vira vira song",
+        "pause it",
+        "scroll down",
+        "go to the next song",
+        "like this video",
+    ],
 )
 def test_commands_stay_on_the_window(dc, said):
     fs.set_focus("browser", 101, site="youtube.com", title=WINDOWS[101][0])
@@ -51,8 +60,16 @@ def test_commands_stay_on_the_window(dc, said):
 
 
 @pytest.mark.parametrize(
-    "said", ["open Spotify", "go to github.com", "open calculator", "launch notepad",
-             "open gmail", "switch to file explorer", "open a new tab"],
+    "said",
+    [
+        "open Spotify",
+        "go to github.com",
+        "open calculator",
+        "launch notepad",
+        "open gmail",
+        "switch to file explorer",
+        "open a new tab",
+    ],
 )
 def test_opening_something_else_switches(dc, said):
     fs.set_focus("browser", 101, site="youtube.com", title=WINDOWS[101][0])
@@ -64,7 +81,9 @@ def test_naming_the_focused_site_stays(dc):
     assert fs.intent("open youtube") == "stay"
 
 
-@pytest.mark.parametrize("said", ["I'm done with this tab", "new task", "leave it", "let go of it"])
+@pytest.mark.parametrize(
+    "said", ["I'm done with this tab", "new task", "leave it", "let go of it"]
+)
 def test_release(dc, said):
     assert fs.intent(said) == "release"
 
@@ -88,12 +107,16 @@ def test_switching_unpins_and_the_new_app_takes_over(dc):
 
 
 def test_opening_a_site_focuses_its_tab(dc):
-    fs.after_tool("open_website", {"url_or_search": "youtube.com"}, "Opened youtube.com.")
+    fs.after_tool(
+        "open_website", {"url_or_search": "youtube.com"}, "Opened youtube.com."
+    )
     assert fs.engage("play the first video") and dc.PIN["hwnd"] == 101
 
 
 def test_failed_tools_do_not_move_the_focus(dc):
-    fs.after_tool("open_app", {"name": "Spotify"}, "I couldn't find an app called Spotify.")
+    fs.after_tool(
+        "open_app", {"name": "Spotify"}, "I couldn't find an app called Spotify."
+    )
     assert not fs.active()
 
 
@@ -135,14 +158,21 @@ def test_release_message(dc):
 def test_brain_uses_the_focus(dc, monkeypatch):
     """End to end in the brain: the focused window's controls are read and the model is
     told to stay on it; 'I'm done with this tab' lets go without calling the model."""
-    from edith.server import assistant_tools, edith_brain as b
+    from edith.server import assistant_tools
+    from edith.server import edith_brain as b
 
     monkeypatch.setattr(b, "desktop_control_enabled", lambda: True)
     monkeypatch.setattr(b, "_instant", lambda *a, **k: None)
     monkeypatch.setattr(assistant_tools, "memory_facts", lambda: [])
     monkeypatch.setattr(assistant_tools, "is_own_echo", lambda t: False)
     ran: list[tuple[str, dict]] = []
-    monkeypatch.setattr(b, "_run_tool", lambda conv, name, args, said="": ran.append((name, args)) or '"#1 Button Play"')
+    monkeypatch.setattr(
+        b,
+        "_run_tool",
+        lambda conv, name, args, said="": (
+            ran.append((name, args)) or '"#1 Button Play"'
+        ),
+    )
     seen: list[list[dict]] = []
 
     def fake_stream(convo, *a, **k):
@@ -153,12 +183,22 @@ def test_brain_uses_the_focus(dc, monkeypatch):
     monkeypatch.setattr(b, "_chat_stream", fake_stream)
     dc.LAST["hwnd"] = 101
     fs.after_tool("desktop_click", {"id": 3}, "Clicked.")
-    out = [x for x in b.reply_events("t", [{"role": "user", "content": "the second one"}]) if isinstance(x, str)]
+    out = [
+        x
+        for x in b.reply_events("t", [{"role": "user", "content": "the second one"}])
+        if isinstance(x, str)
+    ]
     assert ("desktop_elements", {"app": ""}) in ran
     notes = " ".join(m["content"] for m in seen[0] if m["role"] == "system")
     assert "FOCUS" in notes and "YouTube" in notes and dc.PIN["hwnd"] == 101
     seen.clear()
-    out = [x for x in b.reply_events("t", [{"role": "user", "content": "I'm done with this tab"}]) if isinstance(x, str)]
+    out = [
+        x
+        for x in b.reply_events(
+            "t", [{"role": "user", "content": "I'm done with this tab"}]
+        )
+        if isinstance(x, str)
+    ]
     assert "let go" in "".join(out) and not seen and not fs.active()
 
 
@@ -169,7 +209,11 @@ def test_site_names():
 
 
 def test_subdomain_site_finds_its_tab_not_the_front_window(dc):
-    fs.after_tool("open_website", {"url_or_search": "en.wikipedia.org/wiki/Bengaluru"}, "Opened en.wikipedia.org.")
+    fs.after_tool(
+        "open_website",
+        {"url_or_search": "en.wikipedia.org/wiki/Bengaluru"},
+        "Opened en.wikipedia.org.",
+    )
     assert fs.engage("what is this page about?") and dc.PIN["hwnd"] == 303
 
 
@@ -191,13 +235,22 @@ def test_a_stray_window_does_not_steal_the_focus(dc):
 
 def test_instant_shortcuts_hit_the_focused_window(dc, monkeypatch):
     """'scroll down' is an instant shortcut: the window must be pinned before it runs."""
-    from edith.server import assistant_tools, edith_brain as b
+    from edith.server import assistant_tools
+    from edith.server import edith_brain as b
 
     monkeypatch.setattr(b, "desktop_control_enabled", lambda: True)
     monkeypatch.setattr(assistant_tools, "is_own_echo", lambda t: False)
     pinned_when_run = []
-    monkeypatch.setattr(b, "_instant", lambda conv, said: pinned_when_run.append(dc.PIN["hwnd"]) or "Done.")
+    monkeypatch.setattr(
+        b,
+        "_instant",
+        lambda conv, said: pinned_when_run.append(dc.PIN["hwnd"]) or "Done.",
+    )
     dc.LAST["hwnd"] = 303
     fs.after_tool("desktop_click", {"id": 3}, "Clicked.")
-    out = [x for x in b.reply_events("t", [{"role": "user", "content": "scroll down"}]) if isinstance(x, str)]
+    out = [
+        x
+        for x in b.reply_events("t", [{"role": "user", "content": "scroll down"}])
+        if isinstance(x, str)
+    ]
     assert out == ["Done."] and pinned_when_run == [303]

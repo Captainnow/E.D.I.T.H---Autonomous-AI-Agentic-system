@@ -7,7 +7,7 @@ from importlib.metadata import version as _pkg_version
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from edith.sdk import MemoryHandle, SystemBuilder, EDITH, EdithSystem
+    from edith.sdk import EDITH, EdithSystem, MemoryHandle, SystemBuilder
 
 try:
     __version__ = _pkg_version("openjarvis")

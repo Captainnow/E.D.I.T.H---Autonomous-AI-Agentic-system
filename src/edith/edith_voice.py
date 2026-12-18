@@ -138,7 +138,9 @@ if __name__ == "__main__":
     assert (
         y.shape == tone.shape and np.max(np.abs(y)) <= 0.91 and not np.allclose(y, tone)
     )
-    assert np.allclose(fx(tone, sr, 0), tone) and np.allclose(fx(tone, sr), tone)  # clean by default
+    assert np.allclose(fx(tone, sr, 0), tone) and np.allclose(
+        fx(tone, sr), tone
+    )  # clean by default
     assert is_hindi("Haan, sir, Vishal sir ne kiya hai. Koi aur baat?")
     assert is_hindi(
         "Aaj Hyderabad mein clear sky hai, temperature 23.7°C aur feels like 24.9°C."
