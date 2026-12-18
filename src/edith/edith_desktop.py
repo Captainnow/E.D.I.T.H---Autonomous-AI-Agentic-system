@@ -1,0 +1,1479 @@
+"""EDITH desktop app: a tray icon that runs alongside the EDITH interface
+and listens for "EDITH" only while the interface is active.
+
+Run:  .venv\\Scripts\\pythonw.exe -m edith.edith_desktop --open
+(the tray menu can also make it start with Windows).
+
+Privacy by design:
+- Microphone audio never leaves this PC. The wake word (openWakeWord) and
+  speech-to-text (faster-whisper) both run locally. Only the sentence you say
+  after "EDITH" is sent, as text, to the EDITH server on 127.0.0.1.
+- After a reply EDITH listens for a follow-up for a few seconds only, so
+  nearby conversation isn't transcribed and sent to the cloud.
+- "Private voice" in the tray speaks with the offline Windows voice, so reply
+  text isn't sent to Microsoft's online neural voice either.
+- The mic pauses while the HUD page is listening (no double answers) or when
+  the EDITH interface is not active, and "Listening" in the tray turns it off
+  completely.
+"""
+
+from __future__ import annotations
+
+import collections
+import ctypes
+import json
+import logging
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+import numpy as np
+
+from edith import voice_id
+from edith.core.paths import get_config_dir
+
+ROOT = Path(__file__).resolve().parents[2]
+HOME_DIR = get_config_dir()
+KEYS = HOME_DIR / "cloud-keys.env"
+SETTINGS = HOME_DIR / "desktop.json"
+API = "http://127.0.0.1:8000"
+HUD_PORT = 5173  # ensure_services moves API/HUD to free ports if other apps hold these
+HUD = "http://localhost:5173/edith"  # vite binds IPv6 localhost; 127.0.0.1 gives a network error
+SR = 16000
+CHUNK = 1280  # 80 ms, openWakeWord's frame size
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+log = logging.getLogger("edith.desktop")
+
+_DEFAULTS = {
+    "listening": True,
+    "private_voice": False,
+    "mic": "",
+    "voice": "",  # "" = EDITH voice
+    "wake_threshold": 0.5,
+    "follow_up_s": 15,  # genuine silence before standby
+    "pause_s": 1.1,
+}
+_HALLUCINATION = re.compile(
+    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
+)
+_STOP = re.compile(
+    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+)
+# ponytail: speech-to-text spellings of "Edith"; add more here if it misses you.
+_EDITH = r"(edith|ediths|edyth|eddith|adith|idith|e\.? ?d\.? ?i\.? ?t\.? ?h\.?)"
+# "edit" / "Eddie" alone are everyday words, so they only wake her after "hey".
+_EDITH_AFTER_HEY = r"(hey|hi|okay|ok)\W+(edit|eddie|eddy|ed it)"
+_WAKE_PREFIX = re.compile(
+    r"^\W*(?:(?:hey|hi|he|okay|ok)?\W*" + _EDITH + r"|" + _EDITH_AFTER_HEY + r")\b\W*", re.I
+)
+_WAKE_ANY = re.compile(
+    r"\b(?:" + _EDITH + r"|" + _EDITH_AFTER_HEY + r")\b", re.I
+)  # detection: "Edith" anywhere in the burst
+_STT_HINTS = "Edith, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+_VIRTUAL = re.compile(
+    r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
+)
+
+
+# -- settings / environment --------------------------------------------------------
+
+
+def load_settings() -> dict:
+    try:
+        s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
+        if s["voice"] in ("en-GB-RyanNeural", "en-US-ChristopherNeural"):  # old voices
+            s["voice"] = ""
+        if s["follow_up_s"] == 8:  # the old default: EDITH waits 15 s of real silence
+            s["follow_up_s"] = 15
+        return s
+    except (OSError, ValueError):
+        return dict(_DEFAULTS)
+
+
+def save_settings(s: dict) -> None:
+    SETTINGS.write_text(json.dumps(s, indent=1), encoding="utf-8")
+
+
+def load_env() -> None:
+    """Same environment as 'Start EDITH.cmd' (keys stay in memory, never logged)."""
+    for k, v in {
+        "OMNIROUTE_SERVER_HOST": "127.0.0.1",
+        "EDITH_NUM_CTX": "8192",
+        "EDITH_NUM_GPU": "999",
+        "UV_NO_SYNC": "1",
+    }.items():
+        os.environ.setdefault(k, v)
+    os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    try:
+        for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                if v.strip():
+                    os.environ[k.strip()] = v.strip()
+    except OSError:
+        log.warning("No key file at %s", KEYS)
+
+
+def _port_open(port: int) -> bool:
+    # "localhost" resolves to both ::1 and 127.0.0.1, so this sees a server
+    # bound to either family. Vite (the HUD) binds IPv6 localhost only, so a
+    # 127.0.0.1-only check would wrongly report it down and open a dead URL.
+    try:
+        socket.create_connection(("localhost", port), 0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+_CHILDREN: list[subprocess.Popen] = []
+
+
+def _is_edith(port: int) -> bool:
+    try:
+        return (
+            "available"
+            in httpx.get(f"http://127.0.0.1:{port}/v1/speech/health", timeout=2).json()
+        )
+    except (httpx.HTTPError, ValueError, TypeError):
+        return False
+
+
+def _is_hud(port: int) -> bool:
+    try:
+        return (
+            "<title>EDITH</title>"
+            in httpx.get(f"http://localhost:{port}/", timeout=2).text
+        )
+    except httpx.HTTPError:
+        return False
+
+
+def _pick_port(first: int, ours, env: str) -> int:
+    """`first`, unless another app already holds it: then the next free port. `env` pins it."""
+    if os.environ.get(env, "").isdigit():
+        return int(os.environ[env])
+    for port in range(first, first + 10):
+        if not _port_open(port) or ours(port):
+            return port
+    return first
+
+
+def _api_port() -> int:
+    return _pick_port(8000, _is_edith, "EDITH_API_PORT")
+
+
+def _uses_local_omniroute() -> bool:
+    """False when OMNIROUTE_URL points elsewhere or EDITH_PROVIDER skips OmniRoute."""
+    if os.environ.get("EDITH_PROVIDER"):
+        return False
+    url = urlparse(os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128"))
+    return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
+
+
+def ensure_services() -> bool:
+    """Start OmniRoute and the EDITH server (hidden) unless already running.
+
+    Returns whether the server answers, so start-up never claims to be online
+    when the brain is down."""
+    global API, HUD, HUD_PORT
+    out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
+    if _uses_local_omniroute() and not _port_open(20128):
+        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+        log.info("Starting OmniRoute")
+        _CHILDREN.append(
+            subprocess.Popen(
+                [str(omni), "--no-open"],  # nosemgrep
+                cwd=Path.home(),
+                stdout=out,
+                stderr=out,
+                creationflags=NOWIN,
+            )
+        )
+    port = _api_port()
+    API = f"http://127.0.0.1:{port}"
+    HUD_PORT = _pick_port(5173, _is_hud, "EDITH_HUD_PORT")
+    HUD = f"http://localhost:{HUD_PORT}/edith"
+    if (port, HUD_PORT) != (8000, 5173):
+        log.info(
+            "Default ports are used by another app; EDITH uses API %d, HUD %d",
+            port,
+            HUD_PORT,
+        )
+    # The server runs straight from EDITH's own Python: `edith gui` would start it
+    # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
+    # alone goes through `edith gui --no-server`.
+    if not _port_open(port):
+        log.info("Starting EDITH server")
+        _CHILDREN.append(
+            subprocess.Popen(
+                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "edith.cli"]
+                + ["serve", "--port", str(port)],
+                cwd=ROOT,
+                stdout=out,
+                stderr=out,
+                creationflags=NOWIN,
+            )
+        )
+    _start_voice_server(out)
+    if not _is_hud(HUD_PORT):
+        log.info("Starting EDITH HUD")
+        _CHILDREN.append(
+            subprocess.Popen(
+                [
+                    # through Python itself: works before edith.exe is (re)installed
+                    str(ROOT / ".venv" / "Scripts" / "python.exe"),
+                    "-m",
+                    "edith.cli",
+                    "gui",
+                    "--no-browser",
+                    "--no-server",
+                    "--api-port",
+                    str(port),
+                    "--frontend-port",
+                    str(HUD_PORT),
+                ],
+                cwd=ROOT,
+                stdout=out,
+                stderr=out,
+                creationflags=NOWIN,
+            )
+        )
+    need_omni = _uses_local_omniroute()  # a direct provider (EDITH_PROVIDER) needs no OmniRoute
+    for _ in range(180):
+        if (not need_omni or _port_open(20128)) and _port_open(port):
+            return True
+        time.sleep(1)
+    log.warning("Services did not come up in time")
+    return False
+
+
+def _start_voice_server(out) -> None:
+    """The cloned voice runs in its own Python (.venv-voice, made by "Install EDITH Voice.cmd").
+    Not installed: nothing to start, and EDITH uses the online voice."""
+    from edith.live_voice import tts_client
+
+    py = ROOT / ".venv-voice" / "Scripts" / "python.exe"
+    if not py.is_file() or _port_open(tts_client.PORT):
+        return
+    log.info("Starting EDITH voice server")
+    _CHILDREN.append(
+        subprocess.Popen(
+            [str(py), str(ROOT / "src" / "edith" / "live_voice" / "voice_server.py"),
+             "--port", str(tts_client.PORT)],
+            cwd=ROOT,
+            stdout=out,
+            stderr=out,
+            creationflags=NOWIN,
+        )
+    )
+
+
+def keep_server(done=lambda: False) -> None:
+    """Start the API server again whenever it stops (crash, kill, stale entry).
+
+    ensure_services() runs only at start-up, so a server that died later left
+    the window saying "not connected" until EDITH was restarted by hand.
+    Waits ~30 s before acting (a restart may already be on its way) and gives
+    up after 3 tries in 10 minutes so a broken server can't loop forever.
+    """
+    port = int(API.rsplit(":", 1)[1])
+    down, tries = 0, []
+    while not done():
+        time.sleep(10)
+        if _port_open(port):
+            down = 0
+            continue
+        down += 1
+        if down < 3:
+            continue
+        now = time.time()
+        tries = [t for t in tries if now - t < 600]
+        if len(tries) >= 3:
+            if down == 3:
+                log.error("EDITH server keeps stopping; see desktop-services.log")
+            continue
+        if done():
+            return
+        log.warning("EDITH server is not answering; starting it again")
+        tries.append(now)
+        down = 0
+        ensure_services()
+
+
+def stop_server() -> None:
+    """Stop EDITH's own server on its port (to load new code), whoever started it."""
+    import psutil
+
+    port = int(API.rsplit(":", 1)[1])
+    for c in psutil.net_connections("tcp"):
+        if c.laddr and c.laddr.port == port and c.status == "LISTEN" and c.pid:
+            try:
+                proc = psutil.Process(c.pid)
+                if "edith.cli" in " ".join(proc.cmdline()):  # never another app's
+                    for parent in proc.parents():  # the venv launcher above it
+                        if "edith.cli" in " ".join(parent.cmdline()):
+                            parent.terminate()
+                    for child in proc.children(recursive=True):  # e.g. a self-dev agent
+                        child.terminate()
+                    proc.terminate()
+            except psutil.Error:
+                pass
+
+
+def stop_services() -> None:
+    import psutil
+
+    for p in _CHILDREN:
+        try:
+            for c in psutil.Process(p.pid).children(recursive=True):
+                c.terminate()
+            p.terminate()
+        except psutil.Error:
+            pass
+
+
+def set_autostart(on: bool) -> None:
+    import winreg
+
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+        if on:
+            exe = ROOT / ".venv" / "Scripts" / "pythonw.exe"
+            winreg.SetValueEx(
+                k, "EDITH", 0, winreg.REG_SZ, f'"{exe}" -m edith.edith_desktop'
+            )
+        else:
+            try:
+                winreg.DeleteValue(k, "EDITH")
+            except FileNotFoundError:
+                pass
+
+
+def autostart_on() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, "EDITH")
+            return True
+    except OSError:
+        return False
+
+
+# -- presence ------------------------------------------------------------------------------
+
+
+def report_state(state: str) -> None:
+    """Tell the API our voice state, so the humanoid look in the EDITH window follows it."""
+
+    def post():
+        try:
+            httpx.post(f"{API}/v1/edith/presence", json={"state": state}, timeout=2)
+        except Exception:
+            pass
+
+    threading.Thread(target=post, daemon=True).start()
+
+
+# -- voice out ------------------------------------------------------------------------
+
+# PortAudio is reset after a mic error; playback must not run while that happens.
+AUDIO_LOCK = threading.Lock()
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+
+
+def is_echo(heard: str, said: list[str]) -> bool:
+    """Most of what was heard is words EDITH just spoke."""
+    words, spoken = _words(heard), set(_words(" ".join(said)))
+    return len(words) >= 2 and sum(w in spoken for w in words) >= 0.7 * len(words)
+
+
+def is_barge_in(heard: str, said: list[str]) -> bool:
+    """The user talking over EDITH: 3+ real words, under 30% of them its own. Whisper
+    invents words from short noise ("I'm sorry, I'm sorry"), so two isn't enough."""
+    words, spoken = _words(heard), set(_words(" ".join(said)))
+    return len(words) >= 3 and sum(w in spoken for w in words) < 0.3 * len(words)
+
+
+class Mouth:
+    """Speaks sentences in order on its own thread; stop() cuts it off at once."""
+
+    def __init__(self, settings: dict):
+        self.s = settings
+        self.q: queue.Queue[tuple[int, str]] = queue.Queue()
+        # Sentences are synthesized one ahead of playback, so there's no gap between them.
+        self.ready: queue.Queue[tuple[int, str, object]] = queue.Queue()
+        self.gen = 0
+        self.busy = False
+        self.last_spoke = 0.0
+        self.said: collections.deque = collections.deque(maxlen=8)  # (time, sentence)
+        self._sapi = None
+        from edith import edith_voice
+        from edith.live_voice.player import Player
+
+        # One voice at a time (shares the PortAudio-reset lock), stopped in < 50 ms.
+        self.player = Player(lock=AUDIO_LOCK)
+        edith_voice.warm()  # so the first reply isn't held up by scipy's import
+        threading.Thread(target=self._synth, daemon=True, name="edith-voice").start()
+        threading.Thread(target=self._loop, daemon=True, name="edith-mouth").start()
+
+    def say(self, text: str) -> None:
+        text = re.sub(r"\bE\.?D\.?I\.?T\.?H\b\.?", "Edith", text)  # said as a name, not spelled
+        if re.search(r"[a-z0-9]", text, re.I):
+            self.q.put((self.gen, text))
+
+    def stop(self) -> None:
+        """Hard flush: the voice stops within one 20 ms block; queued sentences are dropped."""
+        self.gen += 1
+        self.player.stop()
+        if self._sapi is not None:
+            try:
+                self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
+            except Exception:
+                pass
+
+    def echo(self, heard: str) -> bool:
+        """True when the mic only caught EDITH's own recent words (the desktop mic has no echo cancelling)."""
+        return is_echo(heard, [t for at, t in self.said if time.time() - at < 20])
+
+    @property
+    def speaking(self) -> bool:
+        return self.busy or not self.q.empty() or not self.ready.empty()
+
+    @property
+    def level(self) -> float:
+        """How loud EDITH's voice is right now (for the echo gate)."""
+        return self.player.level
+
+    def _edge(self, text: str) -> np.ndarray | None:
+        from edith import edith_voice
+
+        return edith_voice.synth(text, self.s.get("voice") or None)
+
+    def _local(self, text: str, gen: int) -> None:
+        import comtypes.client
+
+        if self._sapi is None:
+            self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
+        self._sapi.Speak(text, 1)  # async
+        while gen == self.gen and not self._sapi.WaitUntilDone(100):
+            pass
+
+    def _synth(self) -> None:
+        while True:
+            gen, text = self.q.get()
+            if gen != self.gen:
+                continue
+            audio = None
+            if not self.s["private_voice"]:
+                try:
+                    audio = self._edge(text)
+                except Exception as exc:
+                    log.warning(
+                        "Online voice failed (%s); using the offline voice",
+                        type(exc).__name__,
+                    )
+            self.ready.put((gen, text, audio))
+
+    def _loop(self) -> None:
+        import comtypes
+
+        comtypes.CoInitialize()
+        while True:
+            gen, text, audio = self.ready.get()
+            if gen != self.gen:
+                continue
+            self.busy = True
+            self.said.append((time.time(), text))
+            try:
+                if gen == self.gen:
+                    if audio is not None:
+                        self.player.ready()
+                        self.player.play(*audio, alive=lambda g=gen: g == self.gen)
+                    else:
+                        self._local(text, gen)
+            except Exception:
+                log.warning("Speaking failed", exc_info=True)
+            finally:
+                self.busy = False
+                self.last_spoke = time.time()
+
+
+# -- brain --------------------------------------------------------------------------------
+
+
+def _persona(text: str) -> str:
+    from edith.engine.openai_compat_engines import OmniRouteEngine
+
+    text = OmniRouteEngine._persona(text)
+    # EDITH is designed by Karthikeyan; EDITH_CREATOR can override the name.
+    creator = os.environ.get("EDITH_CREATOR", "").strip() or "Karthikeyan"
+    if creator:  # swapped in on this PC only, right before speaking
+        text = re.sub(
+            r"\bcreated by (my|your) creator\b",
+            f"designed and built by {creator}",
+            text,
+            flags=re.I,
+        )
+    return text
+
+
+class Brain:
+    SYSTEM = (
+        "You are EDITH, a tactical AI partner in the spirit of EDITH and JARVIS, created by your creator "
+        "and loyal to them. Address the user as 'sir'. Your manner is crisp, composed and quietly witty. "
+        "You are speaking out loud: answer in one or two short sentences, no lists or markdown."
+    )
+
+    def __init__(self, mouth: Mouth, turn=None):
+        self.mouth = mouth
+        self.turn = turn
+        self.history: list[dict] = []
+        self.busy = False
+        self._interrupted = False
+
+    def interrupt(self) -> None:
+        """The user talked over the answer: stop it and note that in the context."""
+        self._interrupted = True
+
+    def ask(self, text: str, on_text=None) -> str:
+        self.history.append({"role": "user", "content": text})
+        messages = [
+            {"role": "system", "content": self.SYSTEM},
+            {"role": "user", "content": "Who are you, and are you made by NVIDIA?"},
+            {
+                "role": "assistant",
+                "content": "I am EDITH, sir, an Artificial Intelligence created by your creator.",
+            },
+            *self.history[-12:],
+        ]
+        from edith.live_voice.text import SentenceStream
+
+        gen = self.mouth.gen
+        full = ""
+        pieces = SentenceStream()  # the first clause goes to the voice early
+        self.busy, self._interrupted = True, False
+        if self.turn is not None:
+            self.turn.committed()
+        try:
+            with httpx.stream(
+                "POST",
+                f"{API}/v1/edith/reply/stream",
+                timeout=180,
+                json={"conversation_id": "desktop", "messages": messages},
+            ) as r:
+                r.raise_for_status()
+                for delta in r.iter_text():
+                    if gen != self.mouth.gen:  # interrupted
+                        break
+                    full += delta
+                    for piece in pieces.feed(delta):
+                        if self.turn is not None:
+                            self.turn.speaking()
+                        self.mouth.say(_persona(piece))
+        except Exception as exc:
+            log.warning("Brain request failed: %s", exc)
+            if not full:
+                full = "Sorry sir, I can't reach my brain right now."
+                pieces.feed(full + " ")
+        if gen == self.mouth.gen:
+            if rest := pieces.flush():
+                self.mouth.say(_persona(rest))
+        said = full.strip()
+        if self._interrupted:
+            who = os.environ.get("EDITH_CREATOR", "").strip() or "Karthikeyan"
+            said = f"{said} [interrupted by {who}]".strip()
+        self.history.append({"role": "assistant", "content": said})
+        self.busy = False
+        if self.turn is not None:
+            self.turn.done()
+        return full
+
+
+# -- ears ------------------------------------------------------------------------------------
+
+
+def pick_mic(wanted: str) -> int | None:
+    import sounddevice as sd
+
+    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    mics = [
+        (i, d["name"])
+        for i, d in enumerate(sd.query_devices())
+        if d["max_input_channels"] > 0 and d["hostapi"] == mme
+    ]
+    if wanted:
+        hit = next((i for i, n in mics if wanted.lower() in n.lower()), None)
+        if hit is not None:
+            return hit
+    default = sd.default.device[0]
+    if (
+        default is not None
+        and default >= 0
+        and not _VIRTUAL.search(sd.query_devices(default)["name"])
+    ):
+        return default
+    return next((i for i, n in mics if not _VIRTUAL.search(n)), None)
+
+
+def list_mics() -> list[str]:
+    import sounddevice as sd
+
+    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    return [
+        d["name"]
+        for d in sd.query_devices()
+        if d["max_input_channels"] > 0
+        and d["hostapi"] == mme
+        and not _VIRTUAL.search(d["name"])
+    ]
+
+
+# "Learn my voice" opens the voice setup in the window (recording there, never by ear:
+# by ear it learned EDITH's own prompts). The server answers it and "forget my voice".
+ARMED_S = 8.0  # after a bare "Edith", the next words are hers for this long (one command)
+_LEARN = re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I)
+
+
+class Ears:
+    def __init__(self, app: EdithApp):
+        self.app = app
+        self.restart = threading.Event()
+
+    def _models(self):
+        from faster_whisper import WhisperModel
+
+        # No ready-made offline "EDITH" detector exists, so a tiny Whisper model checks the
+        # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
+        wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
+        stt = WhisperModel(
+            os.environ.get("EDITH_DESKTOP_STT", "base.en"),
+            device="cpu",
+            compute_type="int8",
+        )
+        return wake, stt
+
+    @staticmethod
+    def burst_text(wake, audio: np.ndarray) -> str:
+        segs, _ = wake.transcribe(
+            audio,
+            language="en",
+            beam_size=1,
+            hotwords="Edith",
+            without_timestamps=True,
+        )
+        heard = " ".join(seg.text for seg in segs)
+        log.info("Burst: %r", heard.strip()[:80])
+        return heard
+
+    def run(self) -> None:
+        import sounddevice as sd
+
+        wake, stt = self._models()
+        self.wake = wake  # also used for the quick end-of-turn check
+        from edith.live_voice.vad import EchoGate, SileroVAD
+
+        self.vad = SileroVAD.load()
+        self.echo = EchoGate()
+        log.info("Ears ready (speech detector: %s)", "Silero" if self.vad else "energy")
+        voice_id.ensure_model()  # first start: fetch it now, for the voice setup
+        while not getattr(self.app, "done", False):
+            self.restart.clear()
+            # Pause while the HUD page has the mic or while the EDITH interface is inactive.
+            while not getattr(self.app, "done", False) and (
+                not getattr(self.app, "interface_active", True)
+                or self.app.hud_listening
+            ):
+                self.app.set_state("paused")
+                time.sleep(0.5)
+            if getattr(self.app, "done", False):
+                return
+            dev = pick_mic(self.app.s["mic"])
+            try:
+                with sd.InputStream(
+                    samplerate=SR,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=CHUNK,
+                    device=dev,
+                ) as stream:
+                    log.info(
+                        "Listening on %s",
+                        sd.query_devices(dev)["name"]
+                        if dev is not None
+                        else "default mic",
+                    )
+                    self._loop(stream, wake, stt)
+            except Exception:
+                log.warning("Microphone error; retrying in 5 s", exc_info=True)
+                self.app.set_state("error")
+                time.sleep(5)
+                while self.app.hud_listening:  # the HUD took the mic: wait until it lets go
+                    time.sleep(0.5)
+                # A dead stream (device reset, sleep, a mic unplugged) leaves PortAudio in a bad
+                # state; reopening on top of it can corrupt memory and kill the app. Start it fresh.
+                try:
+                    with AUDIO_LOCK:
+                        sd._terminate()
+                        sd._initialize()
+                except Exception:
+                    log.warning("Audio reset failed", exc_info=True)
+
+    def _barge_in(self, chunk: np.ndarray, noise: float, onset) -> bool:
+        """While EDITH talks: has the user started speaking over her (>120 ms)?"""
+        from edith.live_voice.vad import frames, rms
+
+        mouth = self.app.mouth
+        prob = self.vad.feed(chunk) if self.vad is not None else 1.0
+        hit = False
+        for f in frames(chunk):
+            lv, out = rms(f), mouth.level
+            if self.echo.is_user(lv, out, noise) and prob > 0.5:
+                hit = onset.feed(True) or hit
+            else:
+                onset.feed(False)
+                if out > 0:
+                    self.echo.learn(lv, out)
+        return hit
+
+    def _loop(self, stream, wake, stt) -> None:
+        from edith.live_voice.turn import State
+        from edith.live_voice.vad import Onset
+
+        s = self.app.s
+        mouth = self.app.mouth
+        turn = self.app.turn
+        turn.gate.window_s = float(s.get("follow_up_s") or 15)
+        onset = Onset()
+        noise = 300.0
+        # The 0.4 s before the trigger: the soft start of "Edith" is under the
+        # loudness bar, and Whisper hears nothing without it.
+        pre: collections.deque = collections.deque(maxlen=5)
+        while not self.restart.is_set() and not getattr(self.app, "done", False):
+            if (
+                not getattr(self.app, "interface_active", True)
+                or self.app.hud_listening
+            ):  # hand the mic to the HUD page or pause when the interface is inactive
+                self.app.set_state("paused")
+                return
+            chunk = stream.read(CHUNK)[0][:, 0]
+            if not s["listening"]:
+                self.app.set_state("paused")
+                continue
+            level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            if mouth.speaking and self._barge_in(chunk, noise, onset):
+                # A voice over EDITH: duck her at once (one 20 ms block) and check, from the
+                # words, whether it was "Edith, ...". Only then does she stop and listen;
+                # anyone or anything else (a video) gets her full voice back.
+                onset.reset()
+                self._talked_over(stream, wake, stt, [*pre, chunk], noise)
+                pre.clear()
+                continue
+            if not mouth.speaking:
+                onset.reset()
+            # 15 s of genuine silence (nobody talking, no task running) ends the conversation.
+            if turn.tick(user_speaking=level > max(noise * 3, 500), edith_speaking=mouth.speaking) is State.STANDBY:
+                self.app.conversing = False
+                log.info("Standby: %.0f s of silence", turn.gate.window_s)
+            # No wake-free follow-ups: only the one command right after a bare "Edith".
+            follow = not mouth.speaking and time.time() < self.app.armed_until
+            # While EDITH talks (and for the room's echo just after) its own voice reaches the
+            # mic, so only a much louder voice counts.
+            echoing = mouth.speaking or time.time() - mouth.last_spoke < 0.6
+            loud = level > max(noise * (6 if echoing else 3), 500)
+            if follow and loud:
+                self.app.set_state("hearing")
+                self._hear(stream, stt, [*pre, chunk], noise, wake_word=False, armed=True)
+                pre.clear()
+            elif loud:
+                frames, quiet, peak = [chunk], 0, level
+                # Up to 1.6 s, or until 0.48 s of silence. Staying in needs a lower bar than
+                # getting in: a quiet laptop mic dips below the trigger level mid-word.
+                while len(frames) < 20 and quiet < 6:
+                    c = stream.read(CHUNK)[0][:, 0]
+                    frames.append(c)
+                    lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
+                    peak = max(peak, lv)
+                    quiet = quiet + 1 if lv < max(noise * 1.8, 250) else 0
+                audio = np.concatenate([*pre, *frames]).astype(np.float32) / 32768.0
+                audio = np.concatenate(
+                    [audio, np.zeros(SR // 4, np.float32)]
+                )  # Whisper mishears clipped endings
+                log.info(
+                    "Wake burst %.2fs, peak %.0f, noise %.0f",
+                    len(audio) / SR,
+                    peak,
+                    noise,
+                )
+                frames = [*pre, *frames]
+                pre.clear()
+                heard = self.burst_text(wake, audio)
+                if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
+                    mouth.stop()
+                    turn.woke()
+                    self.app.set_state("hearing")
+                    self._hear(stream, stt, frames, noise, wake_word=True)
+                elif heard.strip():
+                    log.info("Ignored: no wake word")
+            else:
+                pre.append(chunk)
+                noise = noise * 0.98 + level * 0.02 if not mouth.speaking else noise
+                self.app.set_state(
+                    "speaking"
+                    if mouth.speaking
+                    else "follow"
+                    if follow
+                    else "standby"
+                    if turn.state is State.STANDBY
+                    else "idle"
+                )
+
+    def _talked_over(self, stream, wake, stt, frames, noise) -> None:
+        """EDITH is speaking and a voice started: was it "Edith, ..."?"""
+        mouth = self.app.mouth
+        mouth.player.duck(True)
+        quiet = 0
+        while len(frames) < 22 and quiet < 6:  # up to ~1.8 s, or a short pause
+            c = stream.read(CHUNK)[0][:, 0]
+            frames.append(c)
+            quiet = quiet + 1 if float(np.sqrt(np.mean(c.astype(np.float32) ** 2))) < max(noise * 2, 300) else 0
+        audio = np.concatenate([*frames, np.zeros(SR // 4, np.int16)]).astype(np.float32) / 32768.0
+        heard = self.burst_text(wake, audio)
+        if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
+            log.info("Barge-in: %r", heard.strip()[:60])
+            mouth.stop()
+            self.app.brain.interrupt()
+            self.app.turn.interrupted()
+            self.app.set_state("hearing")
+            self._hear(stream, stt, frames, noise, wake_word=True)
+        else:
+            mouth.player.duck(False)
+            if heard.strip():
+                log.info("Ignored while speaking (no wake word): %r", heard.strip()[:60])
+
+    def _partial(self, frames) -> str:
+        """A quick look (tiny model) at the last few seconds, to judge if the user is done."""
+        audio = np.concatenate(frames[-60:]).astype(np.float32) / 32768.0  # <= 4.8 s
+        try:
+            segs, _ = self.wake.transcribe(audio, language="en", beam_size=1, without_timestamps=True)
+            return " ".join(seg.text for seg in segs).strip()
+        except Exception:
+            return ""
+
+    def _hear(self, stream, stt, frames, noise, wake_word: bool, armed: bool = False) -> None:
+        """Hear the rest of a command. It runs only if it was addressed to EDITH: the
+        wake word was heard (wake_word), or it is the one command after a bare "Edith"
+        (armed), or the words themselves start with her name."""
+        from edith.live_voice import endpointing
+
+        if armed:
+            self.app.armed_until = 0.0  # one command only
+
+        start = last_voice = time.time()
+        voiced = bool(frames)
+        partial, partial_for = "", None
+        while time.time() - start < 20 and not getattr(self.app, "done", False):
+            if not getattr(self.app, "interface_active", True):
+                return
+            chunk = stream.read(CHUNK)[0][:, 0]
+            frames.append(chunk)
+            if float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) > max(
+                noise * 2.5, 400
+            ):
+                last_voice, voiced = time.time(), True
+            silence_ms = (time.time() - last_voice) * 1000
+            if voiced and silence_ms >= endpointing.COMMIT_MS:
+                # ~450 ms for a finished command; up to 1.35 s after "and...", "um..."
+                if partial_for != last_voice:
+                    partial, partial_for = self._partial(frames), last_voice
+                if endpointing.decide(partial, silence_ms) == "commit":
+                    break
+            if not voiced and time.time() - start > 5:
+                self.app.set_state("idle")
+                if wake_word:
+                    self._arm()
+                return
+        audio = np.concatenate(frames).astype(np.float32) / 32768.0
+        self.app.set_state("thinking")
+        # beam 5 + the words EDITH hears most: as fast as greedy here, fewer mishearings
+        # ("bug boundary"). For more accuracy set EDITH_DESKTOP_STT=small (about 4x slower on CPU).
+        segs, _ = stt.transcribe(
+            audio,
+            language="en",
+            beam_size=5,
+            vad_filter=True,
+            initial_prompt=_STT_HINTS,
+            hotwords=os.environ.get("EDITH_STT_HOTWORDS", "").strip() or None,
+        )
+        text = " ".join(seg.text for seg in segs).strip()
+        named = bool(_WAKE_PREFIX.match(text))
+        text = _WAKE_PREFIX.sub("", text).strip()
+        log.info("Heard: %s", text[:200])
+        if not (wake_word or armed or named):
+            log.info("Ignored: no wake word")
+            return
+        if not text or _HALLUCINATION.match(text):
+            if wake_word or named:
+                self._arm()
+            return
+        mouth = self.app.mouth
+        if not voice_id.is_owner(audio, follow_up=armed):
+            log.info("Ignored: not the owner's voice")
+            return
+        if _LEARN.search(text):
+            open_hud()
+        if self.app.mouth.echo(text):
+            log.info("Ignored: EDITH's own voice")
+            return
+        if _STOP.match(text):
+            self.app.mouth.stop()
+            self.app.conversing = False
+            self.app.turn.standby()
+            return
+        self.app.conversing = True
+        # The latest command wins: stop what EDITH is saying (and drop that answer's
+        # stream) before asking. A task already running on the server keeps going (only
+        # Esc twice stops it); the server holds this command until it ends.
+        self.app.mouth.stop()
+        threading.Thread(target=self.app.brain.ask, args=(text,), daemon=True).start()
+
+
+    def _arm(self) -> None:
+        """A bare "Edith": she answers, and your next words (within 8 s) need no name."""
+        self.app.mouth.say("Yes, sir?")
+        self.app.armed_until = time.time() + ARMED_S
+        self.app.conversing = True
+
+
+# -- HUD window + Pilot overlay --------------------------------------------------------------------
+
+EDGE = next(
+    (
+        p
+        for p in (
+            Path(os.environ.get("ProgramFiles(x86)", ""))
+            / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("ProgramFiles", ""))
+            / "Microsoft/Edge/Application/msedge.exe",
+        )
+        if p.is_file()
+    ),
+    None,
+)
+
+
+def _hud_window() -> int:
+    """The open HUD app window (Edge, titled just "EDITH"), or 0."""
+    from ctypes import wintypes
+
+    user32, found = ctypes.windll.user32, []
+
+    def check(hwnd, _):
+        title, cls = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(hwnd, title, 64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        if title.value == "EDITH" and cls.value == "Chrome_WidgetWin_1":
+            found.append(hwnd)
+        return True
+
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(check)
+    user32.EnumWindows(proc, 0)
+    return found[0] if found else 0
+
+
+def open_hud() -> None:
+    """Open the HUD in its own app window (no tabs, no address bar) once the web server
+    is up, or bring the one already open to the front."""
+    if hwnd := _hud_window():
+        user32 = ctypes.windll.user32
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        # Windows only lets a background app raise a window right after a key press.
+        user32.keybd_event(0x12, 0, 0, 0)  # Alt down
+        user32.keybd_event(0x12, 0, 2, 0)  # Alt up
+        user32.SetForegroundWindow(hwnd)
+        return
+
+    def go():
+        # Wait for EDITH's own HUD. Another app (e.g. a different vite site) may hold
+        # the default port, so check the page itself, not just that the port is open.
+        url = HUD
+        for _ in range(120):
+            env = os.environ.get("EDITH_HUD_PORT", "")
+            ports = [int(env)] if env.isdigit() else range(5173, 5183)
+            port = next((p for p in ports if _is_hud(p)), None)
+            if port:
+                url = (
+                    f"http://localhost:{port}/edith?app=1"  # app=1: the page can float
+                )
+                break
+            time.sleep(1)
+        if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
+            subprocess.Popen(
+                [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
+                creationflags=NOWIN,
+            )
+        else:
+            webbrowser.open(url)
+
+    threading.Thread(target=go, daemon=True, name="edith-open-hud").start()
+
+
+_HUD_RECT: list[int] = []  # where the HUD window was before it floated
+
+
+def float_hud(on: bool) -> None:
+    """Vision mode while EDITH works on the PC: shrink the HUD window to a small camera
+    that stays on top of every app (drag it by its title bar), then put it back."""
+    from ctypes import wintypes
+
+    user32, hwnd = ctypes.windll.user32, _hud_window()
+    if not hwnd or on == bool(_HUD_RECT):
+        return
+    flags = 0x0010 | 0x0040  # SWP_NOACTIVATE | SWP_SHOWWINDOW: never steal focus
+    pos = (
+        ctypes.WINFUNCTYPE(  # typed, so HWND_TOPMOST (-1) reaches Windows as a pointer
+            wintypes.BOOL,
+            wintypes.HWND,
+            wintypes.HWND,
+            *[ctypes.c_int] * 4,
+            wintypes.UINT,
+        )(("SetWindowPos", user32))
+    )
+    if on:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        _HUD_RECT[:] = [r.left, r.top, r.right - r.left, r.bottom - r.top]
+        user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE: un-maximize first
+        work = wintypes.RECT()
+        user32.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+        k = user32.GetDpiForSystem() / 96
+        w, h = round(400 * k), round(290 * k)
+        x, y = work.right - w - round(16 * k), work.bottom - h - round(16 * k)
+        pos(hwnd, -1, x, y, w, h, flags)  # HWND_TOPMOST
+    else:
+        pos(hwnd, -2, *_HUD_RECT, flags)  # HWND_NOTOPMOST
+        _HUD_RECT.clear()
+
+
+class PilotOverlay:
+    """Hidden Tk host for Pilot mode's top-center status pill (visible only while Pilot runs)."""
+
+    KEY = "#010203"  # this colour is see-through on Windows
+    SIZE = 96
+
+    def __init__(self, app: EdithApp):
+        import tkinter as tk
+
+        self.app = app
+        self.SIZE = round(
+            96 * ctypes.windll.user32.GetDpiForSystem() / 96
+        )  # same look at any display scale
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.tick = 0
+        sw = self.root.winfo_screenwidth()
+        self._pill_init(tk, sw)
+        self._frame()
+
+    def _pill_init(self, tk, sw: int) -> None:  # noqa: ANN001
+        """Pilot mode's pill (drawn by pilot_pill): top centre, see-through to clicks."""
+        from edith import pilot_pill
+
+        self.pill_k = self.SIZE / 96
+        w, h = round(pilot_pill.W * self.pill_k), round(pilot_pill.H * self.pill_k)
+        self.pill = tk.Toplevel(self.root)
+        self.pill.overrideredirect(True)
+        self.pill.attributes("-topmost", True, "-transparentcolor", self.KEY)
+        self.pill.configure(bg=self.KEY)
+        self.pill_label = tk.Label(self.pill, bg=self.KEY, bd=0, highlightthickness=0)
+        self.pill_label.pack()
+        self.pill.geometry(f"{w}x{h}+{(sw - w) // 2}+{round(10 * self.pill_k)}")
+        self.pill.withdraw()
+        self.pill_shown = False
+        self.pill_last: tuple = ()
+        self.pill.update_idletasks()
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(self.pill.winfo_id())
+        ex = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE: layered, click-through
+        user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20)
+
+    def _pill_frame(self) -> None:
+        from PIL import ImageTk
+
+        from edith import pilot_pill
+
+        status, info = self.app.pilot, self.app.pilot_info
+        if bool(status) != self.pill_shown:
+            (self.pill.deiconify if status else self.pill.withdraw)()
+            self.pill_shown = bool(status)
+        if not status:
+            return
+        working = pilot_pill.mood(status) == "busy" and status != "ready"
+        secs = (
+            time.time() - info["since"] if working and info["since"] else info["took"]
+        )
+        frame = (status, info["step"], round(secs, 1), self.tick if working else 0)
+        if frame == self.pill_last:  # idle: nothing moves, nothing to draw
+            return
+        self.pill_last = frame
+        self.pill.attributes("-topmost", True)
+        img = pilot_pill.render(status, info["step"], secs, self.tick, self.pill_k)
+        self.pill_img = ImageTk.PhotoImage(img)  # kept: Tk drops unreferenced images
+        self.pill_label.configure(image=self.pill_img)
+
+    def _frame(self):
+        if self.app.done:
+            self.root.destroy()
+            return
+        self.tick += 1
+        self._pill_frame()
+        self.root.after(70, self._frame)
+
+    def run(self):
+        self.root.mainloop()
+
+
+# -- tray app -----------------------------------------------------------------------------------
+
+
+class EdithApp:
+    COLORS = {
+        # Optic: white when waiting, cyan when live
+        "idle": (234, 244, 255),
+        "follow": (94, 231, 255),
+        "hearing": (94, 231, 255),
+        "thinking": (143, 233, 255),
+        "speaking": (94, 231, 255),
+        "paused": (110, 110, 110),
+        "standby": (70, 90, 110),
+        "error": (180, 0, 200),
+        "starting": (110, 110, 110),
+    }
+    TIPS = {
+        "idle": 'EDITH: say "EDITH"',
+        "follow": "EDITH: listening for your follow-up",
+        "hearing": "EDITH: hearing you",
+        "thinking": "EDITH: thinking",
+        "speaking": "EDITH: speaking",
+        "paused": "EDITH: microphone off",
+        "standby": 'EDITH: standby (say "Edith")',
+        "error": "EDITH: microphone problem (see desktop.log)",
+        "starting": "EDITH: starting up",
+    }
+
+    def __init__(self):
+        self.started = time.time()
+        self.s = load_settings()
+        from edith.live_voice.turn import LiveTurn
+
+        self.mouth = Mouth(self.s)
+        self.turn = LiveTurn(float(self.s.get("follow_up_s") or 15))
+        self.brain = Brain(self.mouth, self.turn)
+        self.ears = Ears(self)
+        self.hud_listening = False
+        self.hud_active = False
+        self._hud_seen = False
+        self._hud_down_since = 0.0
+        self._boot_at = 0.0
+        self.pilot = ""  # Pilot mode's status while it is on ("" = off)
+        self.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
+        self.conversing = False
+        self.armed_until = 0.0  # after a bare "Edith": one command without her name until then
+        self.state = ""
+        self.icon = None
+        self.done = False
+
+    @property
+    def interface_active(self) -> bool:
+        """True while the EDITH HUD window or /edith web interface is open."""
+        return bool(self.hud_active or _hud_window())
+
+    def _image(self, rgb):
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.ellipse((4, 4, 60, 60), outline=rgb + (255,), width=6)
+        d.ellipse((22, 22, 42, 42), fill=rgb + (255,))
+        return img
+
+    def set_state(self, state: str) -> None:
+        if state == self.state or self.icon is None:
+            return
+        self.state = state
+        report_state(state)
+        self.icon.icon = self._image(self.COLORS[state])
+        self.icon.title = self.TIPS[state]
+
+    def _events(self) -> None:
+        """Speak reminders / morning brief while the interface is active, and shut
+        down once the EDITH interface is closed."""
+        vision = False
+        while not self.done:
+            active = False
+            try:
+                d = httpx.get(
+                    f"{API}/v1/edith/events", params={"client": "desktop"}, timeout=5
+                ).json()
+                self.hud_listening = bool(d.get("hud_listening"))
+                self.hud_active = bool(d.get("hud_active"))
+                active = self.interface_active
+                if active:
+                    self._hud_seen = True
+                    self._hud_down_since = 0.0
+                vision = bool(d.get("vision_on"))
+                float_hud(vision and bool(d.get("vision_mini")))
+                self.pilot = (
+                    (d.get("pilot_status") or "ready") if d.get("pilot_on") else ""
+                )
+                self.pilot_info = {
+                    k: d.get(f"pilot_{k}") or 0 for k in ("step", "since", "took")
+                }
+                if d.get("restart_at", 0) > self.started:  # "EDITH, restart yourself"
+                    self._restart()
+                if active:
+                    for ev in d.get("events", []):
+                        if (
+                            time.time() - ev.get("ts", 0) < 600
+                        ):  # don't read out stale reminders
+                            self.mouth.say(_persona(ev["text"]))
+                            if self.icon is not None:
+                                self.icon.notify(ev["text"][:250], "EDITH")
+            except Exception:
+                active = self.interface_active
+                if active:
+                    self._hud_seen = True
+                    self._hud_down_since = 0.0
+
+            if not active:
+                now = time.time()
+                if self._hud_seen:
+                    if not self._hud_down_since:
+                        self._hud_down_since = now
+                    elif now - self._hud_down_since >= 6:
+                        log.info("EDITH interface closed; shutting down")
+                        self.shutdown()
+                        return
+                elif self._boot_at and now - self._boot_at >= 120:
+                    log.info("EDITH interface did not become active; shutting down")
+                    self.shutdown()
+                    return
+
+            # the float and Pilot's pill follow quickly
+            time.sleep(1 if vision or self.pilot else 2)
+
+    def _restart(self) -> None:
+        """Finish speaking, stop the services this app started, and exit: the watchdog
+        starts a fresh copy, which starts the server again on the current code.
+        ponytail: a server this app didn't start keeps running its old code."""
+        end = time.time() + 15
+        while self.mouth.speaking and time.time() < end:
+            time.sleep(0.2)
+        log.info("Restarting on request")
+        stop_services()
+        stop_server()
+        os._exit(3)  # nonzero: the watchdog restarts us
+
+    def _set_pilot(self, on: bool) -> None:
+        try:
+            r = httpx.post(f"{API}/v1/edith/pilot", params={"on": on}, timeout=5)
+            self.pilot = ("ready" if r.json().get("on") else "") if r.is_success else ""
+            self.mouth.say(r.json().get("say", ""))
+        except Exception:
+            log.warning("Couldn't switch Pilot mode", exc_info=True)
+
+    def _toggle(self, key: str):
+        def fn(_icon, _item):
+            self.s[key] = not self.s[key]
+            save_settings(self.s)
+            if key == "listening" and not self.s[key]:
+                self.mouth.stop()
+
+        return fn
+
+    def _set_mic(self, name: str):
+        def fn(_icon, _item):
+            self.s["mic"] = name
+            save_settings(self.s)
+            self.ears.restart.set()
+
+        return fn
+
+    def menu(self):
+        import pystray
+        from pystray import MenuItem as Item
+
+        mics = [
+            Item(
+                n,
+                self._set_mic(n),
+                checked=lambda _i, n=n: self.s["mic"] == n,
+                radio=True,
+            )
+            for n in list_mics()
+        ]
+        return pystray.Menu(
+            Item("EDITH", lambda *_: open_hud(), default=True),
+            Item(
+                'Listening ("EDITH")',
+                self._toggle("listening"),
+                checked=lambda _i: self.s["listening"],
+            ),
+            Item(
+                "Private voice (offline, robotic)",
+                self._toggle("private_voice"),
+                checked=lambda _i: self.s["private_voice"],
+            ),
+            Item("Microphone", pystray.Menu(*mics)),
+            Item(
+                "Start with Windows",
+                lambda *_: set_autostart(not autostart_on()),
+                checked=lambda _i: autostart_on(),
+            ),
+            Item(
+                "Pilot mode (I drive the PC)",
+                lambda *_: self._set_pilot(not self.pilot),
+                checked=lambda _i: bool(self.pilot),
+            ),
+            pystray.Menu.SEPARATOR,
+            Item(
+                "Support EDITH",
+                lambda *_: webbrowser.open(
+                    "https://github.com/Captainnow/E.D.I.T.H---Autonomous-AI-Agentic-system"
+                ),
+            ),
+            Item("Quit EDITH", self.quit),
+        )
+
+    def shutdown(self) -> None:
+        if self.done:
+            return
+        self.done = True
+        self.mouth.stop()
+        stop_services()
+        if self.icon is not None:
+            try:
+                self.icon.stop()
+            except Exception:
+                pass
+
+    def quit(self, icon, _item) -> None:
+        self.shutdown()
+
+    def _boot(self) -> None:
+        self.set_state("starting")
+        up = ensure_services()
+        self._boot_at = time.time()
+        # Online as soon as the brain answers; the voice models keep loading in the background.
+        self.set_state("idle" if up else "error")
+        threading.Thread(target=self._events, daemon=True, name="edith-events").start()
+        threading.Thread(target=self.ears.run, daemon=True, name="edith-ears").start()
+        threading.Thread(
+            target=keep_server, args=(lambda: self.done,), daemon=True, name="edith-server-keeper"
+        ).start()
+        if up:
+            self.mouth.say("EDITH online.")
+        else:  # the server keeper below keeps trying and logs why
+            self.mouth.say("My brain is not connected yet. I'm still trying to start it.")
+
+    def run(self) -> None:
+        import pystray
+
+        self.icon = pystray.Icon(
+            "edith",
+            self._image(self.COLORS["starting"]),
+            "EDITH: starting up",
+            self.menu(),
+        )
+        threading.Thread(target=self._boot, daemon=True, name="edith-boot").start()
+        self.icon.run_detached()  # tray runs in the background; Pilot's overlay needs the main thread
+        PilotOverlay(self).run()
+
+
+def watchdog() -> None:
+    """Run the app in a child process and start it again if it crashes.
+
+    The audio and tray libraries are native code; a crash there (Windows heap corruption)
+    can't be caught in Python. Quit from the tray exits with 0 and ends this too.
+    """
+    args = [a for a in sys.argv[1:] if a != "--child"]
+    crashes: list[float] = []
+    while True:
+        rc = subprocess.call(
+            [sys.executable, "-m", "edith.edith_desktop", "--child", *args]
+        )
+        if rc == 0:
+            return
+        now = time.time()
+        crashes = [t for t in crashes if now - t < 300] + [now]
+        log.error("EDITH desktop exited with code %#x; restarting", rc & 0xFFFFFFFF)
+        if len(crashes) > 5:  # crashing over and over: stop instead of looping forever
+            log.error("EDITH desktop keeps crashing; giving up")
+            return
+        time.sleep(3)
+
+
+def main() -> None:
+    HOME_DIR.mkdir(exist_ok=True)
+    logging.basicConfig(
+        filename=HOME_DIR / "desktop.log",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # no line per 4-second poll
+    if "--child" not in sys.argv:
+        watchdog()
+        return
+    # One copy only (a second one would answer every question twice).
+    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\EdithDesktop")
+    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        if "--open" in sys.argv:  # already running: the shortcut just opens the window
+            open_hud()
+            time.sleep(3)
+        return
+    try:  # draw Pilot's pill at real pixels (sharp) instead of letting Windows stretch it
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+    load_env()
+    open_hud()  # always open the EDITH interface on launch or restart
+    try:
+        EdithApp().run()
+    except Exception:
+        log.exception("EDITH desktop crashed")
+        raise
+
+
+if __name__ == "__main__":
+    if "--check" in sys.argv:  # quick self-check, no mic or tray
+        assert (
+            _WAKE_PREFIX.sub("", "Hey EDITH, what's the time?").strip()
+            == "what's the time?"
+        )
+        assert (
+            _WAKE_PREFIX.match(" He Edith")
+            and _WAKE_PREFIX.match("Hey, Eddie.")
+            and not _WAKE_ANY.search("Edit this document")
+        )
+        assert _HALLUCINATION.match("Thank you.") and not _HALLUCINATION.match(
+            "thank you for the help"
+        )
+        assert _STOP.match("stop") and not _STOP.match("stop the music")
+        print("mic:", pick_mic(""), list_mics())
+        print("desktop checks ok")
+    else:
+        main()

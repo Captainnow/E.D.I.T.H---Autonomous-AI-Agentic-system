@@ -1,0 +1,32 @@
+[package]
+name = "openjarvis-python"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "openjarvis_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+openjarvis-core = { path = "../edith-core" }
+openjarvis-engine = { path = "../edith-engine" }
+openjarvis-security = { path = "../edith-security" }
+openjarvis-tools = { path = "../edith-tools" }
+openjarvis-agents = { path = "../edith-agents" }
+openjarvis-traces = { path = "../edith-traces" }
+openjarvis-telemetry = { path = "../edith-telemetry" }
+openjarvis-learning = { path = "../edith-learning" }
+openjarvis-mcp = { path = "../edith-mcp" }
+openjarvis-sessions = { path = "../edith-sessions" }
+openjarvis-workflow = { path = "../edith-workflow" }
+openjarvis-skills = { path = "../edith-skills" }
+openjarvis-recipes = { path = "../edith-recipes" }
+openjarvis-templates = { path = "../edith-templates" }
+openjarvis-a2a = { path = "../edith-a2a" }
+openjarvis-scheduler = { path = "../edith-scheduler" }
+pyo3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }

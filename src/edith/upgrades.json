@@ -1,0 +1,134 @@
+[
+  {
+    "date": "2026-12-18",
+    "title": "Brain on Gemini with an NVIDIA backup",
+    "what": "My brain runs on Gemini 3.5 Flash-Lite. If Gemini is busy or out of quota I switch to NVIDIA instead of failing, and if no brain answers I say so plainly instead of 'something went wrong'.",
+    "gain": "far fewer failed answers"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Faster thinking",
+    "what": "I keep one connection to my brain open instead of reconnecting every step, retry once when the provider is briefly busy, and trim old tool results so each step sends less.",
+    "gain": "quicker multi-step answers and less quota used"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Gemini tool calls fixed",
+    "what": "I now send back Gemini's thought signatures, which it needs after every tool I use; before this, every tool answer was refused.",
+    "gain": "tool use works on Gemini"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I can run commands on your PC",
+    "what": "Like Open Interpreter, I can run PowerShell or Python. Read-only commands run at once, anything that changes something waits for your yes, and dangerous ones are always refused, with a 30-second limit.",
+    "gain": "I can answer almost any question about your PC"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Start-up in seconds",
+    "what": "I no longer wait for a router I don't use when I start, and a clean-restart script stops stray copies of me.",
+    "gain": "start-up went from about six minutes to about forty seconds"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "A steadier microphone",
+    "what": "My background ears hand the microphone to my window while it listens instead of fighting over it, and short replies like 'yes, close it' right after I speak aren't rejected as someone else's voice.",
+    "gain": "no more mic crashes and fewer ignored replies"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Focus on the window you're using",
+    "what": "When you open or work in a tab or app, every command goes to that exact window until you open something else or say you're done with it. My System panel shows the focus.",
+    "gain": "follow-ups like 'the second one' or 'full screen' land on the right window"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Secrets stay untouched",
+    "what": "I never type or press keys in a window that shows keys, passwords or an .env file.",
+    "gain": "safer"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Tasks finish; only Esc twice stops them",
+    "what": "Once I start doing something it runs to the end even if you talk over me; press Esc twice to stop it. A command you give meanwhile waits and runs right after, only the latest one. When I'm only talking, speaking over me stops me and I do your new command.",
+    "gain": "no half-done tasks and no lost commands"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Closing without getting stuck",
+    "what": "Closing a browser closes your windows, never my own; 'close it' closes just the focused tab or window, then I let go of it.",
+    "gain": "I don't freeze after a close"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Pointer overlay fixed",
+    "what": "The on-screen pointer that shows where I click no longer crashes on 64-bit window handles.",
+    "gain": "you can see what I'm doing again"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I know my own upgrades",
+    "what": "I keep this list of changes made to me, tell you what's new after an upgrade, and report how efficiently I'm running from real measurements.",
+    "gain": "you always know what changed"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I can see your screen clearly",
+    "what": "I read your screen with your Gemini vision instead of a local model that wasn't installed. To find what you name, I read the text on screen with Windows' own OCR, forgiving misheard words, then use numbered tags and Gemini's boxes with a zoomed second look, and I check every point before clicking. If I can't see it, I say so instead of guessing.",
+    "gain": "I click what you named, not a guess"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Screenshots never pile up",
+    "what": "I keep screenshots in memory only and delete any file made from one as soon as I've read it. After every task that took screenshots I sweep away any of my screenshot files left in the Temp folder or the Recycle Bin, permanently, and free their memory. I never touch your own files.",
+    "gain": "no screenshots left on your PC"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Designed by Karthikeyan",
+    "what": "My screens, my settings page, my start-up banner and my answers now say I am designed and built by Karthikeyan. The old project links and credits are gone from what you see; the legal license and notice files are kept, as the license requires.",
+    "gain": "EDITH carries your name everywhere"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "My backend restarts itself",
+    "what": "If my server stops, I notice within about 30 seconds and start it again. A server that died no longer blocks a new one from starting.",
+    "gain": "no more stuck 'not connected' screen"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I am EDITH now",
+    "what": "I'm EDITH, by Karthikeyan. Wake me with 'Edith' or 'Hey Edith'. My settings, keys, history and your voiceprint came with me into my own folder, and the old copies were left untouched.",
+    "gain": "a new name, nothing lost"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I talk like a person now",
+    "what": "I end your turn about half a second after a finished command, but wait up to 1.35 seconds when you pause mid-thought. I start speaking with the first clause of my answer. Talk over me and I stop within a blink and listen; only one voice ever plays. After 15 seconds of real silence I go to standby until you say 'Edith'.",
+    "gain": "natural back-and-forth"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "A new voice and a new look",
+    "what": "I speak with a calm American female voice, ready for your own cloned voice from voices/edith_ref.wav on the GPU. My window, orb and hologram moved to an original Optic look: dark glass, white lines and cyan for whatever is live. When you ask about the screen I look only at the window in front.",
+    "gain": "EDITH looks and sounds like EDITH"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I learn by watching you",
+    "what": "Say 'learn how to' and a step, do it once, and say save. I keep each click, drag, scroll and keystroke as where it is in the app and what the control is, never a screen position, in one small skill file. Later I use what I learned as a step inside bigger tasks, and if I get a step wrong you can say 'No, learn how to do this'.",
+    "gain": "new skills in a minute"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "One command opens anything; I stay on your window",
+    "what": "I can open any app (Store apps too), program, shortcut, folder, file, Settings page or website, and if it's already open or minimized I bring it back instead of opening a second copy. I only ever work in the window in front of you; I switch to another app only when you name it.",
+    "gain": "no stray windows, no surprises in the background"
+  },
+  {
+    "date": "2026-12-18",
+    "title": "I only listen when you say Edith",
+    "what": "Spoken commands run only when they start with “Edith” or “Hey Edith”. Say just “Edith” and I answer “Yes, sir?”, and your next words within 8 seconds count without my name. Anything else the mic picks up, like a video or people talking, is ignored, and if someone talks over me I only get quieter for a moment; I stop and listen only for “Edith, ...”. Typing works as before.",
+    "gain": "no more tasks started by background audio"
+  }
+]
