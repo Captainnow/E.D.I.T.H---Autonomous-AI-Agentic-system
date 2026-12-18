@@ -2,7 +2,6 @@
 
 <img width="1280" height="400" alt="edith-banner" src="https://github.com/user-attachments/assets/9384ea80-a938-4a93-850b-81974e778f21" />
 
-
 # E.D.I.T.H — Autonomous AI Agentic System
 
 ### Talk to your PC. It answers. Then it does the work.
@@ -11,7 +10,7 @@ One free, open-source Windows app: a full voice assistant **and** Pilot, an AI t
 
 | 🎙️ **Ask it anything** | 🖱️ **Let it take the mouse** |
 | :---: | :---: |
-| <img src="assets/edith-demo.gif" alt="The EDITH neural orb reacting to the wake word, listening, thinking and speaking" width="400"> | <img src="assets/pilot-demo.gif" alt="Pilot mode: an AI cursor clicks Calculator's buttons by itself and gets 42, then 56" width="400"> |
+| <img src="assets/edith-demo.png" alt="The E.D.I.T.H Optic-cyan neural core in standby mode" width="400"> | <img src="assets/pilot-demo.png" alt="Pilot mode active in the E.D.I.T.H HUD with the Pilot status pill and speaking core" width="400"> |
 | *"EDITH, what's the weather, and when's my first meeting?"*<br>A spoken answer in a second or two. | *"EDITH, pilot mode. Add 12 and 30."* Then: *"Now multiply 7 by 8."*<br>An AI cursor clicks it all. Nobody touches the mouse. |
 
 **One repo. $0. Windows 10/11. With Voice ID, it answers to you, not the TV.**
@@ -41,7 +40,7 @@ Wake it with **"EDITH"**. Ask, and it answers out loud. Say **"pilot mode"**, an
 | ✍️ *(example)* *"Pilot mode. Post on X: I just taught my PC to listen to me."* | Writes the post in your open X tab, then waits for your **"yes"** before it hits Post. |
 | 🎵 *(example)* *"Pilot mode. Open YouTube and play lo-fi music."* | Switches to YouTube, searches, clicks play. |
 
-<sub>The Calculator run at the top is the only recorded Pilot demo so far. The Pilot rows marked "example" are things you can ask of what you can ask; how far it gets on a busy website depends on the site and the free model you use.</sub>
+<sub>The Pilot rows marked "example" are things you can ask; how far it gets on a busy website depends on the site and the free model you use.</sub>
 
 **No internet?** The voice assistant keeps working on a local model. **Someone else talking?** It ignores them: Voice ID only answers you.
 
@@ -108,10 +107,10 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 - 🏠 **Works offline.** No internet? It falls back to a local [Ollama](https://ollama.com) model that runs on a 4 GB GPU.
 - 🆓 **Any brain you like.** Free NVIDIA Nemotron and OpenRouter models by default, or your own key for Gemini, OpenAI, Claude, GLM, DeepSeek or any OpenAI-compatible service.
 - 📱 **Telegram.** Send a text or a voice note from your phone, get a voice reply back.
-- 🔴 **Looks the part.** A full-screen sci-fi HUD with a live neural orb. Prefer a face? Say *"humanoid mode"*.
+- 💠 **Looks the part.** A full-screen sci-fi HUD with a live neural orb. Prefer a face? Say *"humanoid mode"*.
 
 <div align="center">
-<img src="assets/edith-looks.png" alt="The EDITH HUD: the red neural orb on the left, the humanoid Sentinel hologram on the right" width="820">
+<img src="assets/edith-looks.png" alt="The E.D.I.T.H HUD: the Optic-cyan neural core on the left, the humanoid Sentinel hologram on the right" width="820">
 </div>
 
 ---
