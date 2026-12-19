@@ -30,10 +30,12 @@ import time
 
 logger = logging.getLogger(__name__)
 
-STATE = {"at": 0.0, "said": ""}
+STATE = {"at": 0.0, "said": "", "int": 0.0}  # int: the last interrupt (tap / "stop")
 _LOCK = threading.RLock()
 _BEGAN: dict[str, float] = {}  # conversation -> when its current reply began
-WHY = "You pressed the kill switch, so I stopped."
+KILL_WHY = "You pressed the kill switch, so I stopped."
+INT_WHY = "You interrupted, so I stopped."
+WHY = KILL_WHY  # why the latest stop happened (read at the time it's needed)
 
 KILL = re.compile(
     r"^\W*((hey|hi|ok|okay)\W+)?(edith\W+)?"
@@ -49,7 +51,8 @@ def is_kill(said: str) -> bool:
 
 
 def fired_since(t: float) -> bool:
-    return t > 0 and STATE["at"] >= t
+    """The kill switch or an interrupt since *t*: whatever began before must not act."""
+    return t > 0 and (STATE["at"] >= t or STATE["int"] >= t)
 
 
 def begin(conv: str) -> float:
@@ -93,10 +96,42 @@ def _step(what: str, fn) -> None:  # noqa: ANN001
         logger.warning("kill switch: %s", what, exc_info=True)
 
 
+def interrupt(source: str = "hud") -> str:
+    """Tap to interrupt (or "stop"): EDITH stops talking and stops the task she is on,
+    and keeps listening. Unlike the kill switch it leaves Pilot mode on, keeps answers
+    waiting for your yes, and doesn't touch learning. Never raises."""
+    global WHY
+    with _LOCK:
+        STATE["int"] = time.time()
+        WHY = INT_WHY
+        stopped: list[str] = []
+
+        def task() -> None:
+            from edith.server import task_runner
+
+            if task_runner.running():
+                task_runner.stop(INT_WHY)
+                stopped.append("the task")
+            task_runner._NEXT.clear()
+
+        def runs() -> None:
+            from edith.server import pilot_mode
+
+            pilot_mode.stop_all(INT_WHY)  # the Pilot run or skill replay in progress
+
+        for what, fn in (("task", task), ("runs", runs), ("inputs", _release_inputs)):
+            _step(what, fn)
+        say = "Stopped " + " and ".join(stopped) + "." if stopped else "Okay."
+    logger.warning("Interrupt (%s): %s", source, say)
+    return say
+
+
 def fire(source: str = "hud") -> str:
     """Stop everything now. Never raises. Returns what EDITH says about it."""
+    global WHY
     with _LOCK:
         STATE["at"] = time.time()
+        WHY = KILL_WHY
         stopped: list[str] = []
 
         def task() -> None:

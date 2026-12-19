@@ -166,12 +166,21 @@ def _double_click_ms() -> int:
         return 500
 
 
+def _map():
+    """Mapping an app's controls (mapper.py) shares the learn commands and the HUD."""
+    from edith.neural_learner import mapper
+
+    return mapper if mapper.active() else None
+
+
 def active() -> bool:
-    return SESSION is not None
+    return SESSION is not None or _map() is not None
 
 
 def start(task: str, corrective: bool = False, for_command: str | None = None) -> str:
     global SESSION
+    if (mp := _map()) is not None:
+        return f"I'm mapping {mp.SESSION.title}. Say save or cancel first."
     with _LOCK:
         if SESSION is not None:
             return f'I\'m already learning "{SESSION.task}". Say save or cancel first.'
@@ -188,6 +197,8 @@ def start(task: str, corrective: bool = False, for_command: str | None = None) -
 
 def narrate(text: str) -> str:
     """Speech while learning: recorded as the intent of the steps, never acted on."""
+    if (mp := _map()) is not None:
+        return mp.narrate(text)
     s = SESSION
     if s is None:
         return ""
@@ -199,6 +210,8 @@ def narrate(text: str) -> str:
 
 def undo() -> str:
     """Remove the last recorded step (a stray click), in order with the input queue."""
+    if (mp := _map()) is not None:
+        return mp.undo()
     s = SESSION
     if s is None:
         return "I'm not learning anything right now."
@@ -208,6 +221,8 @@ def undo() -> str:
 
 def status() -> dict[str, Any]:
     """What the HUD's Learn button shows."""
+    if (mp := _map()) is not None:
+        return mp.status()
     s = SESSION
     if s is None:
         return {"on": False}
@@ -220,6 +235,8 @@ def status() -> dict[str, Any]:
 
 
 def pause(on: bool = True) -> str:
+    if (mp := _map()) is not None:
+        return mp.pause(on)
     s = SESSION
     if s is None:
         return "I'm not learning anything right now."
@@ -231,6 +248,8 @@ def pause(on: bool = True) -> str:
 
 def cancel() -> str:
     global SESSION
+    if (mp := _map()) is not None:
+        return mp.cancel()
     with _LOCK:
         s, SESSION = SESSION, None
     if s is None:
@@ -243,6 +262,8 @@ def cancel() -> str:
 def save(name: str | None = None) -> str:
     """Compile the recording into an .eskill and add it to the index."""
     global SESSION
+    if (mp := _map()) is not None:
+        return mp.save()
     with _LOCK:
         s, SESSION = SESSION, None
     if s is None:

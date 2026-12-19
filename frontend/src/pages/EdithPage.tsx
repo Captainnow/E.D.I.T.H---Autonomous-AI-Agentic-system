@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, GraduationCap, History, Mic, MicOff, OctagonX, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -111,7 +111,11 @@ const ARMED_MS = 8000; // after a bare "Edith": one command without saying her n
 // Same words as the server's kill_switch.KILL.
 const KILL_WORDS =
   /^\W*(kill switch|emergency stop|stop (everything|all|it all|all tasks?|all of it|whatever you'?re doing)|cancel (everything|all( tasks)?|all of it)|abort( everything| all)?)(\W+(now|please|right now))*\W*$/i;
-const STOP_WORDS = /^\s*(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(please)?[\s.!]*$/i;
+const STOP_WORDS = /^\s*(stop|wait|hold on|enough|shut up|quiet|never ?mind|cancel( that)?|ruko|bas|chup)\b[\s.!,]*(please|now|it|that)?[\s.!]*$/i;
+// Same words as the server's live.conversation.SLEEP: the conversation ends, she goes quiet.
+const SLEEP_WORDS =
+  /^\W*((ok(ay)?|alright|thanks|thank you|cool)[\s,.!]+)*((hey\s+)?edith[\s,.!]+)?(go to sleep|sleep( now)?|go to standby|standby|that'?s all( for now)?|that will be all|that'?s it for now|you can (rest|sleep|go)( now)?|stop listening|bye( bye)?|good ?bye|good ?night|dismissed|see you( later)?|talk (to you )?later|i'?m done( for now)?)([\s,.!]+(edith|sir|now|please|for now|thanks|thank you|bye))*\W*$/i;
+const GOING_QUIET = 'Going quiet, sir. Say Hey Edith when you need me.';
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -260,7 +264,22 @@ function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
   );
 }
 
-type LearnStatus = { on: boolean; task?: string; state?: 'rec' | 'paused'; steps?: number };
+type LearnStatus = {
+  on: boolean;
+  task?: string;
+  state?: 'rec' | 'paused';
+  steps?: number;
+  // Mapping an app: its controls by name, and tasks built from them.
+  mode?: 'map';
+  app?: string;
+  controls?: string[];
+  tasks?: string[];
+  pending?: string | null;
+  teaching?: string | null;
+  task_steps?: number;
+};
+type LearnAction = 'map' | 'name' | 'task' | 'endtask' | 'start' | 'pause' | 'play' | 'undo' | 'save' | 'cancel';
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function EdithPage() {
   const navigate = useNavigate();
@@ -314,7 +333,9 @@ export function EdithPage() {
   // The server is older than this window (no kill switch yet): say so before it's needed.
   const [killReady, setKillReady] = useState(true);
   const [learnAsk, setLearnAsk] = useState(false);
-  const learnAct = (action: 'start' | 'pause' | 'play' | 'undo' | 'save' | 'cancel', task = '') =>
+  const [learnKind, setLearnKind] = useState<'app' | 'task'>('app'); // map an app, or record one task
+  const [mapKind, setMapKind] = useState<'name' | 'task'>('name'); // while mapping: name a control, or teach a task
+  const learnAct = (action: LearnAction, task = '') =>
     fetch(`${hub()}/v1/edith/learn?action=${action}&task=${encodeURIComponent(task)}`, {
       method: 'POST',
       headers: authHeaders(),
@@ -322,8 +343,9 @@ export function EdithPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
-        setLearn({ on: !!d.on, task: d.task, state: d.state, steps: d.steps });
-        void announce(d.say);
+        const { say: said, ...status } = d;
+        setLearn({ ...status, on: !!d.on });
+        void announce(said);
       })
       .catch(() => undefined);
   const visionRef = useRef(false);
@@ -489,7 +511,37 @@ export function EdithPage() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recogRef = useRef<any>(null);
   const heardRef = useRef<(said: string) => void>(() => {});
-  const awakeRef = useRef(0); // follow-ups skip the wake word until this time
+  const awakeRef = useRef(0); // after a bare "Edith": the next words are hers until this time
+  // One "Hey Edith" per conversation: until this time (refreshed by every command) your
+  // words are hers without her name. 0 = asleep. Ended by "go to sleep" / "that's all".
+  const convoRef = useRef(0);
+  const [convoUntil, setConvoUntil] = useState(0);
+  // Shared with the desktop app (live.json on the server): interrupt by voice, awake period.
+  const [voiceInterrupt, setVoiceInterrupt] = useState(true);
+  const voiceIntRef = useRef(true);
+  voiceIntRef.current = voiceInterrupt;
+  const [awakeMin, setAwakeMin] = useState(10);
+  const awakeMinRef = useRef(10);
+  awakeMinRef.current = awakeMin;
+  const keepAwake = () => {
+    convoRef.current = Date.now() + awakeMinRef.current * 60_000;
+    setConvoUntil(convoRef.current);
+  };
+  const goSleep = () => {
+    convoRef.current = 0;
+    setConvoUntil(0);
+  };
+  const saveLive = (patch: { voice_interrupt?: boolean; awake_min?: number }) => {
+    if ('voice_interrupt' in patch) setVoiceInterrupt(!!patch.voice_interrupt);
+    if (patch.awake_min) setAwakeMin(patch.awake_min);
+    void fetch(`${hub()}/v1/edith/live/prefs`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).catch(() => undefined);
+  };
+  const interruptSeen = useRef(-1);
+  const interruptTaskRef = useRef<() => void>(() => undefined);
   const spokenRef = useRef(''); // reply currently being spoken (echo filter)
   const spokeAtRef = useRef(0); // when EDITH last finished speaking
   const saidRef = useRef<{ at: number; text: string }[]>([]); // everything said in the last 20 s
@@ -761,11 +813,12 @@ export function EdithPage() {
       }
       netErrRef.current = 0;
       setHeardLive(live);
-      // Barge-in: only "Edith, ..." talking over her stops her (as soon as her name is
-      // heard, not after your sentence ends). Other voices, a video included, never do.
+      // Barge-in: her name always stops her. While awake, with "Interrupt by voice" on, so
+      // do your words (two or more: a cough never does); her own echo was filtered above.
       const p = phaseRef.current;
-      if ((p === 'speaking' || p === 'thinking') && settingsRef.current.bargeIn) {
-        if (WAKE_START.test(live)) bargeRef.current();
+      if (p === 'speaking' || p === 'thinking') {
+        const awake = Date.now() < convoRef.current;
+        if (WAKE_START.test(live) || (voiceIntRef.current && awake && live.split(/\s+/).length >= 2)) bargeRef.current();
       }
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, settingsRef.current.pauseMs);
@@ -893,6 +946,9 @@ export function EdithPage() {
       if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         killRef.current();
+      } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        interruptTaskRef.current(); // tap to interrupt from the keyboard
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1162,6 +1218,13 @@ export function EdithPage() {
             cueRef.current('stop');
           }
           killSeen.current = ka;
+          const ia = d?.interrupt_at ?? 0;
+          if (interruptSeen.current >= 0 && ia > interruptSeen.current) interruptRef.current(); // tapped elsewhere
+          interruptSeen.current = ia;
+          if (d?.live && typeof d.live.voice_interrupt === 'boolean') {
+            setVoiceInterrupt(d.live.voice_interrupt);
+            if (d.live.awake_min) setAwakeMin(d.live.awake_min);
+          }
           // Cues for work started anywhere (this window or the desktop app's voice).
           const mine = Date.now() - cuedAt.current < 6000 || phaseRef.current !== 'idle';
           if (wasOn && !d?.task_on && !killedNow && !mine) cueRef.current('done');
@@ -1196,11 +1259,13 @@ export function EdithPage() {
       console.info('[edith] heard:', JSON.stringify(said));
       // Only words that start with "Edith" are for EDITH (or one command right after a bare
       // "Edith"). Everything else the mic hears (a video, people talking) is ignored.
-      const armed = Date.now() < awakeRef.current;
+      const awake = Date.now() < convoRef.current;
+      const armed = Date.now() < awakeRef.current || awake;
       const named = WAKE_START.test(said);
       if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
-        // Talking over EDITH counts only as "Edith, ...": then she stops and listens.
-        if (!settingsRef.current.bargeIn || !named) return;
+        // Talking over EDITH: her name always counts; your words too while awake with
+        // "Interrupt by voice" on. Otherwise only a tap (Interrupt / Ctrl+Alt+I) stops her.
+        if (!(named || (voiceIntRef.current && awake))) return;
         interrupt();
       }
       const ignore = (why: string) => {
@@ -1209,13 +1274,20 @@ export function EdithPage() {
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
-      if (!named && !armed) return ignore('not for EDITH: start with “Edith” or “Hey Edith”');
+      if (!named && !armed) return ignore('EDITH is asleep: say “Hey Edith” first');
       orbBeat('wakeAt');
       said = said.replace(WAKE_START, '').replace(/^[\s,.!?]+/, '');
       awakeRef.current = 0; // the armed window is used up by this command
       setAwakeUntil(0);
       if (KILL_WORDS.test(said)) return killRef.current(); // "stop everything": the kill switch
-      if (STOP_WORDS.test(said)) return resume(); // "Edith, stop": silence only, no reply
+      if (SLEEP_WORDS.test(said)) {
+        // "go to sleep" / "that's all": the conversation ends until the next "Hey Edith".
+        goSleep();
+        await announce(GOING_QUIET);
+        return;
+      }
+      if (STOP_WORDS.test(said)) return interruptTaskRef.current(); // "stop": quiet, task stopped, still awake
+      keepAwake(); // every command keeps the conversation going
       if (!said) {
         // A bare "Edith": she answers at once (no trip to the model), and the next words,
         // within 8 s of her answer ending, are hers without her name.
@@ -1228,6 +1300,7 @@ export function EdithPage() {
       }
       await respond(said);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [announce, interrupt, orbBeat, respond, resume],
   );
   heardRef.current = (said) => void handleHeard(said);
@@ -1267,6 +1340,23 @@ export function EdithPage() {
     interrupt();
     resume();
   };
+  /** Tap to interrupt: she stops talking (here and on the desktop) and stops the task she
+   * is on, and keeps listening. Unlike Stop all, Pilot stays on and nothing waiting for
+   * your yes is dropped. */
+  const interruptTask = () => {
+    interrupt();
+    resume();
+    cueRef.current('stop');
+    fetch(`${hub()}/v1/edith/interrupt`, { method: 'POST', headers: authHeaders(), signal: AbortSignal.timeout(4000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        interruptSeen.current = d.at ?? interruptSeen.current;
+        if (d.say && d.say !== 'Okay.') void announce(d.say);
+      })
+      .catch(() => undefined);
+  };
+  interruptTaskRef.current = interruptTask;
 
   const finishUtterance = useCallback(async () => {
     go('thinking');
@@ -1351,8 +1441,7 @@ export function EdithPage() {
   const onCore = useCallback(() => {
     const p = phaseRef.current;
     if (p === 'thinking' || p === 'speaking') {
-      interrupt();
-      resume();
+      interruptTaskRef.current(); // tapping the orb while she works: tap to interrupt
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
       if (!phoneEarsRef.current) stopNative();
@@ -1555,7 +1644,9 @@ export function EdithPage() {
     listening:
       now.getTime() < awakeUntil
         ? `Listening · ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-        : 'Say “Edith”',
+        : now.getTime() < convoUntil
+          ? 'Awake · just talk'
+          : 'Say “Hey Edith”',
     thinking: 'Processing',
     speaking: 'Speaking',
   }[phase];
@@ -1613,6 +1704,16 @@ export function EdithPage() {
           <div className="jv-credit">Designed by {CREATOR}</div>
         </div>
         <div className="jv-top-right">
+          <button
+            type="button"
+            className={`jv-int ${phase === 'thinking' || phase === 'speaking' || taskOn ? 'jv-int-live' : ''}`}
+            onClick={interruptTask}
+            aria-label="Interrupt: stop talking and the current task"
+            title="Tap to interrupt (Ctrl+Alt+I): EDITH stops talking and stops the task she is on, and keeps listening. Stop all stops everything."
+          >
+            <Hand size={16} aria-hidden />
+            <span>Interrupt</span>
+          </button>
           <button
             type="button"
             className={`jv-kill ${taskOn || pilot ? 'jv-kill-armed' : ''} ${killReady ? '' : 'jv-kill-stale'}`}
@@ -1714,11 +1815,102 @@ export function EdithPage() {
               </button>
             )}
             {!onPhone() &&
-              (learn.on ? (
+              (learn.on && learn.mode === 'map' ? (
+                <div className="jv-learn jv-map" role="group" aria-label={`Learning ${learn.app ?? 'an app'}`}>
+                  <div className="jv-learn">
+                    <span className={`jv-vis-pill jv-on ${learn.state === 'paused' ? 'jv-learn-paused' : ''}`} role="status">
+                      <span className="jv-learn-dot" aria-hidden />
+                      {learn.state === 'paused' ? 'Paused' : 'Learning'} {learn.app} · {plural(learn.controls?.length ?? 0, 'control')}
+                      {learn.tasks?.length ? ` · ${plural(learn.tasks.length, 'task')}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="jv-vis-pill"
+                      onClick={() => void learnAct('undo')}
+                      disabled={!learn.steps}
+                      title="Take back the last control or step. You can also say: undo that."
+                    >
+                      Undo
+                    </button>
+                    <button type="button" className="jv-vis-pill" onClick={() => void learnAct(learn.state === 'paused' ? 'play' : 'pause')}>
+                      {learn.state === 'paused' ? 'Resume' : 'Pause'}
+                    </button>
+                    <button type="button" className="jv-vis-pill" onClick={() => void learnAct('save')}>
+                      Save map
+                    </button>
+                    <button type="button" className="jv-vis-pill jv-learn-quiet" onClick={() => void learnAct('cancel')}>
+                      Discard
+                    </button>
+                  </div>
+                  {learn.teaching ? (
+                    <div className="jv-learn">
+                      <span className="jv-map-note" role="status">
+                        Teaching <b>{learn.teaching}</b> · {plural(learn.task_steps ?? 0, 'step')}. Do it in {learn.app}: click its controls, type an
+                        example, press Enter.
+                      </span>
+                      <button type="button" className="jv-vis-pill jv-on" onClick={() => void learnAct('endtask')}>
+                        Finish task
+                      </button>
+                    </div>
+                  ) : (
+                    <form
+                      className="jv-learn-form"
+                      onSubmit={(e) => {
+                        e.preventDefault(); // native submit only: browsers hold it back while an IME composes
+                        const what = String(new FormData(e.currentTarget).get('what') ?? '').trim();
+                        if (!what) return;
+                        e.currentTarget.reset();
+                        void learnAct(mapKind === 'name' ? 'name' : 'task', what);
+                      }}
+                    >
+                      <div className="jv-seg" role="group" aria-label="What to teach">
+                        <button type="button" aria-pressed={mapKind === 'name'} onClick={() => setMapKind('name')}>
+                          Control
+                        </button>
+                        <button type="button" aria-pressed={mapKind === 'task'} onClick={() => setMapKind('task')}>
+                          Task
+                        </button>
+                      </div>
+                      <input
+                        name="what"
+                        type="text"
+                        required
+                        maxLength={60}
+                        autoComplete="off"
+                        enterKeyHint="go"
+                        aria-label={mapKind === 'name' ? 'Control name' : 'Task name'}
+                        placeholder={mapKind === 'name' ? 'next, search bar, play…' : 'play song'}
+                      />
+                      <button type="submit" className="jv-vis-pill">
+                        {mapKind === 'name' ? 'Name it' : 'Start task'}
+                      </button>
+                    </form>
+                  )}
+                  <p className="jv-map-hint" aria-live="polite">
+                    {learn.pending
+                      ? `Now click “${learn.pending}” in ${learn.app}.`
+                      : learn.teaching
+                        ? 'Say done when the task is finished.'
+                        : `Say or type a control's name, then click it in ${learn.app}. Or say: task play song.`}
+                  </p>
+                  {!!learn.controls?.length && (
+                    <ul className="jv-map-chips" aria-label={`Controls mapped in ${learn.app}`}>
+                      {learn.controls.map((c) => (
+                        <li key={c}>{c}</li>
+                      ))}
+                      {learn.tasks?.map((t) => (
+                        <li key={`task-${t}`} className="jv-map-task">
+                          task · {t}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : learn.on ? (
                 <div className="jv-learn" role="group" aria-label="Learning mode">
                   <span className={`jv-vis-pill jv-on ${learn.state === 'paused' ? 'jv-learn-paused' : ''}`} role="status" title={learn.task}>
                     <span className="jv-learn-dot" aria-hidden />
-                    {learn.state === 'paused' ? 'Paused' : 'Learning'} · {learn.steps ?? 0} step{learn.steps === 1 ? '' : 's'}
+                    {learn.state === 'paused' ? 'Paused' : 'Learning'} · {plural(learn.steps ?? 0, 'step')}
                   </span>
                   <button
                     type="button"
@@ -1744,14 +1936,22 @@ export function EdithPage() {
                   className="jv-learn-form"
                   onSubmit={(e) => {
                     e.preventDefault(); // native submit only: browsers hold it back while an IME composes
-                    const task = String(new FormData(e.currentTarget).get('task') ?? '').trim();
-                    if (!task) return;
+                    const what = String(new FormData(e.currentTarget).get('task') ?? '').trim();
+                    if (!what) return;
                     setLearnAsk(false);
-                    void learnAct('start', task);
+                    void learnAct(learnKind === 'app' ? 'map' : 'start', what);
                   }}
                   onKeyDown={(e) => e.key === 'Escape' && setLearnAsk(false)}
                 >
-                  <label htmlFor="jv-learn-task">Teach EDITH to</label>
+                  <div className="jv-seg" role="group" aria-label="What to teach">
+                    <button type="button" aria-pressed={learnKind === 'app'} onClick={() => setLearnKind('app')}>
+                      An app
+                    </button>
+                    <button type="button" aria-pressed={learnKind === 'task'} onClick={() => setLearnKind('task')}>
+                      One task
+                    </button>
+                  </div>
+                  <label htmlFor="jv-learn-task">{learnKind === 'app' ? 'Teach EDITH the app' : 'Teach EDITH to'}</label>
                   <input
                     id="jv-learn-task"
                     name="task"
@@ -1760,7 +1960,7 @@ export function EdithPage() {
                     maxLength={80}
                     autoComplete="off"
                     enterKeyHint="go"
-                    placeholder="export the report as PDF"
+                    placeholder={learnKind === 'app' ? 'Inzx' : 'export the report as PDF'}
                     autoFocus
                   />
                   <button type="submit" className="jv-vis-pill">
@@ -1775,7 +1975,7 @@ export function EdithPage() {
                   type="button"
                   className="jv-vis-pill"
                   onClick={() => setLearnAsk(true)}
-                  title="Learning mode: show EDITH a task once, with your hands and voice, and it keeps it as a skill."
+                  title="Learning mode: teach EDITH an app's controls (search bar, play, next…) and the tasks built from them."
                 >
                   <GraduationCap size={16} aria-hidden /> Learn mode
                 </button>
@@ -2131,8 +2331,22 @@ export function EdithPage() {
             </label>
 
             <label className="jv-check">
-              <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
-              Interrupt EDITH by talking over it (best with headphones)
+              <input type="checkbox" checked={voiceInterrupt} onChange={(e) => saveLive({ voice_interrupt: e.target.checked })} />
+              Interrupt by voice: talking over EDITH stops her. Off: only a tap does (Interrupt, the orb, Ctrl+Alt+I)
+            </label>
+
+            <label>
+              Stay awake after “Hey Edith” <output>{awakeMin} min</output>
+              <input
+                type="range"
+                min="1"
+                max="60"
+                step="1"
+                value={awakeMin}
+                onChange={(e) => setAwakeMin(Number(e.target.value))}
+                onPointerUp={(e) => saveLive({ awake_min: Number((e.target as HTMLInputElement).value) })}
+                onKeyUp={(e) => saveLive({ awake_min: Number((e.target as HTMLInputElement).value) })}
+              />
             </label>
 
             <label className="jv-check">
@@ -2676,11 +2890,17 @@ const CSS = `
 .jv-kill-armed{background:var(--danger);border-color:var(--danger);color:#14040a;animation:jv-kill-pulse 1.8s ease-in-out infinite}
 .jv-kill-armed:hover{background:color-mix(in srgb,var(--danger) 85%,#fff)}
 @keyframes jv-kill-pulse{50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--danger) 22%,transparent)}}
+.jv-int{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-radius:3px;cursor:pointer;
+  border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:rgba(4,8,12,.6);color:var(--ink);
+  font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;transition:background .2s,border-color .2s,color .2s}
+.jv-int:hover{background:color-mix(in srgb,var(--warn) 12%,transparent);border-color:var(--warn)}
+.jv-int:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
+.jv-int-live{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
 .jv-kill-stale{border-style:dashed;color:var(--warn);border-color:color-mix(in srgb,var(--warn) 60%,transparent)}
 .jv-kill[aria-busy=true]{cursor:progress;opacity:.85}
 @media (prefers-reduced-motion:reduce){.jv-kill-armed{animation:none}}
 /* Phones: Stop all keeps its place; the top bar's Vision icon repeats the Vision pill. */
-@media (max-width:560px){.jv-kill{padding:0 13px}.jv-kill span{display:none}
+@media (max-width:560px){.jv-kill,.jv-int{padding:0 13px}.jv-kill span,.jv-int span{display:none}
   .jv-top{padding:14px 16px}.jv-top-right{gap:8px}.jv-top-vision{display:none}}
 .jv-learn .jv-vis-pill:disabled{opacity:.45;cursor:default}
 .jv-learn-form label{font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--ink)}
@@ -2695,6 +2915,22 @@ const CSS = `
 .jv-vis-pill.jv-learn-quiet{border-color:transparent;background:transparent;color:var(--muted)}
 .jv-vis-pill.jv-learn-quiet:hover{color:var(--ink);border-color:color-mix(in srgb,var(--ink) 40%,transparent)}
 @keyframes jv-learn-pulse{50%{opacity:.3}}
+.jv-map{flex-direction:column;gap:10px;flex-basis:100%} /* its own row: the pills beside it keep their height */
+.jv-seg{display:inline-flex;border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);border-radius:3px;overflow:hidden;background:rgba(4,8,12,.6)}
+.jv-seg button{border:0;background:transparent;color:var(--muted);padding:11px 14px;cursor:pointer;
+  font:600 12px/1 var(--label);letter-spacing:.18em;text-transform:uppercase;transition:background .2s,color .2s}
+.jv-seg button+button{border-left:1px solid color-mix(in srgb,var(--ink) 25%,transparent)}
+.jv-seg button:hover{color:var(--ink)}
+.jv-seg button[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 18%,transparent);color:#fff}
+.jv-seg button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.jv-map .jv-learn-form input{width:min(26ch,52vw)}
+.jv-map-note{font-size:13px;line-height:1.4;color:var(--ink);max-width:46ch;text-align:center}
+.jv-map-note b{color:#fff;font-weight:600}
+.jv-map-hint{margin:0;min-height:1.3em;font-size:13px;line-height:1.3;color:var(--muted);text-align:center}
+.jv-map-chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:560px}
+.jv-map-chips li{padding:6px 10px;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);border-radius:3px;
+  font-size:12px;line-height:1;color:var(--ink);background:color-mix(in srgb,var(--acc) 7%,transparent)}
+.jv-map-chips .jv-map-task{border-style:dashed;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){.jv-learn-dot{animation:none}}
 .jv-bar{border-radius:4px;background:var(--panel)}
 .jv-mic.on{color:#021018;box-shadow:none}

@@ -328,6 +328,8 @@ select = ["E", "F", "I", "W"]
 # prompt strings, regexes and colour tables.
 "src/edith/edith_desktop.py" = ["E501"]
 "src/edith/edith_voice.py" = ["E501"]
+# EDITH live: the one-wake-word conversation, interrupts, perception and actions.
+"src/edith/live/*.py" = ["E501"]
 "src/edith/server/{edith_brain,assistant_tools,bugbounty,pc_control,browser_control,desktop_control,edith_safety,app_tracker}.py" = ["E501"]
 "src/edith/agents/edith.py" = ["E501"]
 # Newer EDITH desktop modules (screen sight, launcher, neural learner, live voice, focus

@@ -107,6 +107,14 @@ def _clean_to(to: str) -> str:
     return re.sub(r"\s+", " ", to).strip(" .,'\"")
 
 
+# What a contact's name can't be: "whatsapp in brave", "whatsapp on my phone", "the web".
+_NOT_A_PERSON = re.compile(
+    r"^(?:in|on|via|through|using|with|from|at|for|and|then|web)\b|\b(?:brave|chrome|edge|firefox|opera|"
+    r"browser|web|desktop|app|application|pc|laptop|computer|phone|tab|window|settings)\b",
+    re.I,
+)
+
+
 def parse(said: str) -> tuple[str, str] | None:
     """(who, text) for a WhatsApp message request, text "" if it wasn't said; else None."""
     s = _WAKE.sub("", said or "").strip()
@@ -118,10 +126,11 @@ def parse(said: str) -> tuple[str, str] | None:
             best = (m.start(), m.group("to"), m.group("text"))
     if best:
         to, text = _clean_to(best[1]), _clean_text(best[2])
-        if to and text:
+        if to and text and not _NOT_A_PERSON.search(to):
             return to, text
     if m := _REQ_NO_TEXT.search(s):
-        if to := _clean_to(m.group("to")):
+        to = _clean_to(m.group("to"))
+        if to and not _NOT_A_PERSON.search(to):
             return to, ""
     return None
 

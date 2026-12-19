@@ -192,7 +192,7 @@ def _endpoint(
 
 
 LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
+LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:4b")
 
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
@@ -584,9 +584,10 @@ def _skills_hint(command: str) -> str:
     if not desktop_control_enabled():
         return ""
     try:
+        from edith.neural_learner import app_map
         from edith.neural_learner import tools as learned_skills
 
-        return learned_skills.hint(command)
+        return app_map.hint(command) + learned_skills.hint(command)
     except Exception:
         return ""
 
@@ -627,7 +628,12 @@ def _modules() -> tuple[Any, ...]:
         from edith.server import desktop_control, whatsapp
 
         modules.insert(2, desktop_control)
+        from edith.live import executor as live_executor
+        from edith.neural_learner import app_map
+
         modules.append(learned_skills)
+        modules.append(app_map)
+        modules.append(live_executor)
         modules.append(whatsapp)
     if _bugbounty_enabled():
         from edith.server import bugbounty
@@ -1270,12 +1276,36 @@ def _learn_this(m: re.Match[str]) -> str | None:
     return session.start(last, corrective=True, for_command=last)
 
 
+def _learn_app(m: re.Match[str]) -> str | None:
+    """ "Learn the Inzx app": map an app's controls (mapper.py). Only "app", "controls"
+    (or the HUD) may open an app to map it; "learn X" / "map X" alone needs X to be open
+    already, so "learn spanish" or "map the route to Delhi" go on to the brain."""
+    from edith.neural_learner import mapper
+
+    if not desktop_control_enabled():
+        return None
+    explicit = bool(m.group("marker") or m.group("app_word")) or m.group(
+        "verb"
+    ).lower().startswith("learn mode")
+    return mapper.start(m.group("app"), launch=explicit)
+
+
 def _while_learning(action: str):
     def act(m: re.Match[str]) -> str | None:
-        from edith.neural_learner import session
+        from edith.neural_learner import mapper, session
 
         if not session.active():
             return None  # not learning: let the words mean what they normally do
+        if mapper.active():
+            said = m.group(0).strip(" .!").lower()
+            if (
+                action in ("pause", "play")
+                and said in ("pause", "play", "play pause", "stop")
+                and not mapper.SESSION.paused
+            ):
+                return mapper.narrate(said)  # naming the app's pause / play button
+            if action == "save" and mapper.in_task() and "save" not in said:
+                return mapper.end_task()  # "done": the task is finished, not the map
         return {
             "save": session.save,
             "pause": lambda: session.pause(True),
@@ -1305,6 +1335,17 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
             re.I,
         ),
         _learn,
+    ),
+    (
+        re.compile(
+            r"((ok|okay|so|now|alright)[,.]? )?((let'?s|let us|can you|could you|please|i want you to|i want to) )?"
+            r"(?P<verb>learn mode for|learn mode|learn|map|start learning|teach yourself|get to know) "
+            r"(?!how\b|to\b|my voice\b|your voice\b|this\b|that\b|it\b|from\b|about\b)((the|my) )?"
+            r"(?P<app_word>(app|application) )?(?P<app>[a-z0-9][\w.+&'-]*( [\w.+&'-]+){0,3}?)"
+            r"(?P<marker> (app|application|controls|buttons|player))?( please)?[.!]?",
+            re.I,
+        ),
+        _learn_app,
     ),
     (
         re.compile(
@@ -1892,11 +1933,26 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     if (known := self_report.instant(last)) is not None:
         yield known  # what changed in EDITH / how it is running: from the log and measurements
         return
+    from edith.neural_learner import session as learning
+
+    if desktop_control_enabled() and not learning.active():
+        # A command for an app's mapped controls ("next", "pause", "play Believer in
+        # Inzx") clicks them straight away: no model, no screen reading. Before the
+        # instant media keys, so "pause" with Inzx open is Inzx's own pause button.
+        from edith.neural_learner import app_map
+
+        try:
+            done = app_map.direct(last)
+        except Exception:
+            logger.exception("app map command failed to start")
+            done = None
+        if done is not None:
+            yield done
+            return
     quick = _instant(conv, last)
     if quick is not None:
         yield quick
         return
-    from edith.neural_learner import session as learning
 
     if learning.active():
         # Teaching: what you say is the skill's narration, never a command to act on
@@ -2534,11 +2590,26 @@ def edith_kill(request: Request) -> dict[str, Any]:
 
 @edith_router.post("/v1/edith/learn")
 def edith_learn(request: Request, action: str, task: str = "") -> dict[str, Any]:
-    """The HUD's Learn button: start (with what to learn), pause, play, save, cancel."""
+    """The HUD's Learn button: map an app (map, then name / task / endtask), or record a
+    task (start); pause, play, undo, save and cancel work for both."""
     _check(request)
-    from edith.neural_learner import session
+    from edith.neural_learner import mapper, session
 
-    if action == "start":
+    if action == "map":
+        if not desktop_control_enabled():
+            say = "Learning mode needs desktop control, which is off or not on Windows here."
+        else:
+            say = mapper.start(task) or f"I couldn't find {task}."
+    elif action in ("name", "task", "endtask"):
+        if not mapper.active():
+            say = "I'm not learning an app right now."
+        elif action == "name":
+            say = mapper.name_next(task)
+        elif action == "task":
+            say = mapper.start_task(task)
+        else:
+            say = mapper.end_task()
+    elif action == "start":
         if not desktop_control_enabled():
             say = "Learning mode needs desktop control, which is off or not on Windows here."
         else:
@@ -2554,7 +2625,7 @@ def edith_learn(request: Request, action: str, task: str = "") -> dict[str, Any]
     else:
         raise HTTPException(
             status_code=400,
-            detail="action must be start, pause, play, undo, save or cancel",
+            detail="action must be map, name, task, endtask, start, pause, play, undo, save or cancel",
         )
     return {"say": say, **session.status()}
 
@@ -2877,7 +2948,42 @@ def edith_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any]
     from edith.server import sentinel_mode
 
     sentinel_mode.set_presence(str(body.get("state", "idle"))[:20])
+    if isinstance(body.get("latency"), dict):  # the desktop voice's turn timings
+        _DESK_LATENCY.clear()
+        _DESK_LATENCY.update(
+            {k: v for k, v in body["latency"].items() if isinstance(v, (int, float))}
+        )
     return {"ok": True}
+
+
+_DESK_LATENCY: dict[str, float] = {}
+
+
+@edith_router.post("/v1/edith/interrupt")
+def edith_interrupt(request: Request) -> dict[str, Any]:
+    """Tap to interrupt: stop talking and stop the current task; keep listening.
+    (The kill switch, /v1/edith/kill, stops everything.)"""
+    _check(request)
+    from edith.server import kill_switch
+
+    return {"say": kill_switch.interrupt("hud"), "at": kill_switch.STATE["int"]}
+
+
+@edith_router.get("/v1/edith/live/prefs")
+def edith_live_prefs(request: Request) -> dict[str, Any]:
+    _check(request)
+    from edith.live import prefs
+
+    return prefs.load()
+
+
+@edith_router.post("/v1/edith/live/prefs")
+def edith_live_prefs_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """The HUD's switches: interrupt by voice (on/off) and how long EDITH stays awake."""
+    _check(request, json_body=True)
+    from edith.live import prefs
+
+    return prefs.save(body)
 
 
 def _task_on() -> bool:
@@ -2907,6 +3013,26 @@ def _kill_at() -> float:
     from edith.server import kill_switch
 
     return kill_switch.STATE["at"]
+
+
+def _interrupt_at() -> float:
+    from edith.server import kill_switch
+
+    return kill_switch.STATE["int"]
+
+
+def _live_info() -> dict[str, Any]:
+    """The shared live switches, and how fast turns and actions have been."""
+    try:
+        from edith.live import latency, prefs
+
+        tools = latency.summary()
+        return {
+            **prefs.load(),
+            "latency": {**_DESK_LATENCY, "tool_ms": tools["tool_ms"]},
+        }
+    except Exception:
+        return {}
 
 
 def _learn_status() -> dict[str, Any]:
@@ -2968,6 +3094,8 @@ def edith_events(
         "learn": _learn_status(),
         "task_on": _task_on(),
         "kill_at": _kill_at(),
+        "interrupt_at": _interrupt_at(),
+        "live": _live_info(),
         "confirm_wait": _confirm_wait(),
     }
 

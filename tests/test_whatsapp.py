@@ -236,3 +236,15 @@ def test_a_question_from_edith_takes_the_answer_without_her_name(monkeypatch):
     )
     ears._hear(Stream(), stt, frames(), 300.0, wake_word=True)
     assert app.arm_after_speech is True  # "send it" needs no "Edith"
+
+
+def test_open_whatsapp_in_a_browser_is_not_a_message():
+    for said in (
+        "open whatsapp in brave",
+        "Edith open WhatsApp on chrome",
+        "open whatsapp web",
+        "whatsapp on my laptop",
+    ):
+        assert wa.parse(said) is None, said
+    assert wa.parse("whatsapp Mohit saying I'm on my way") == ("Mohit", "I'm on my way")
+    assert wa.parse("message my mom on whatsapp") == ("mom", "")

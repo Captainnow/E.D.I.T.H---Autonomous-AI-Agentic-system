@@ -396,8 +396,16 @@ def report_state(state: str) -> None:
     """Tell the API our voice state, so the humanoid look in the EDITH window follows it."""
 
     def post():
+        from edith.live import latency
+
         try:
-            httpx.post(f"{API}/v1/edith/presence", json={"state": state}, timeout=2)
+            body = {
+                "state": state,
+                "latency": {
+                    k: v for k, v in latency.summary().items() if v is not None
+                },
+            }
+            httpx.post(f"{API}/v1/edith/presence", json=body, timeout=2)
         except Exception:
             pass
 
@@ -519,6 +527,9 @@ class Mouth:
                 continue
             self.busy = True
             self.said.append((time.time(), text))
+            from edith.live import latency
+
+            latency.mark("first_audio")  # only the turn's first sentence counts
             try:
                 if gen == self.gen:
                     if audio is not None:
@@ -597,9 +608,13 @@ class Brain:
                 json={"conversation_id": "desktop", "messages": messages},
             ) as r:
                 r.raise_for_status()
+                from edith.live import latency
+
                 for delta in r.iter_text():
                     if gen != self.mouth.gen:  # interrupted
                         break
+                    if not full and delta.strip():
+                        latency.mark("first_token")
                     full += delta
                     for piece in pieces.feed(delta):
                         if self.turn is not None:
@@ -681,11 +696,19 @@ class Ears:
 
         # No ready-made offline "EDITH" detector exists, so a tiny Whisper model checks the
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
+        from edith.live.models import Lazy
+
         wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
-        stt = WhisperModel(
-            os.environ.get("EDITH_DESKTOP_STT", "base.en"),
-            device="cpu",
-            compute_type="int8",
+        # The bigger model is only needed while you talk to EDITH: loaded on the wake
+        # word, dropped after EDITH_STT_IDLE_MIN (5) quiet minutes to give its RAM back.
+        stt = Lazy(
+            lambda: WhisperModel(
+                os.environ.get("EDITH_DESKTOP_STT", "base.en"),
+                device="cpu",
+                compute_type="int8",
+            ),
+            idle_s=float(os.environ.get("EDITH_STT_IDLE_MIN", "5")) * 60,
+            name="speech-to-text",
         )
         return wake, stt
 
@@ -775,13 +798,17 @@ class Ears:
         return hit
 
     def _loop(self, stream, wake, stt) -> None:
+        from edith.live import prefs
         from edith.live_voice.turn import State
         from edith.live_voice.vad import Onset
 
         s = self.app.s
         mouth = self.app.mouth
         turn = self.app.turn
-        turn.gate.window_s = float(s.get("follow_up_s") or 15)
+        # After one "Hey Edith" she stays awake until "go to sleep" or the awake period
+        # (live.json, 10 min) of genuine silence: no name needed in front of commands.
+        turn.gate.window_s = prefs.awake_s()
+        next_check = time.time() + 2
         onset = Onset()
         noise = 300.0
         # The 0.4 s before the trigger: the soft start of "Edith" is under the
@@ -798,6 +825,11 @@ class Ears:
             if not s["listening"]:
                 self.app.set_state("paused")
                 continue
+            if time.time() >= next_check:  # the HUD may have changed the awake period
+                next_check = time.time() + 2
+                turn.gate.window_s = prefs.awake_s()
+                if turn.state is State.STANDBY:
+                    stt.sweep()  # asleep and idle: give the big model's RAM back
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
             if mouth.speaking and self._barge_in(chunk, noise, onset):
                 # A voice over EDITH: duck her at once (one 20 ms block) and check, from the
@@ -819,13 +851,16 @@ class Ears:
             ):
                 self.app.conversing = False
                 log.info("Standby: %.0f s of silence", turn.gate.window_s)
-            # No wake-free follow-ups: only the one command right after a bare "Edith".
             if getattr(self.app, "arm_after_speech", False) and not mouth.speaking:
                 self.app.armed_until = (
                     time.time() + ARMED_S
                 )  # counted from her "Yes, sir?"
                 self.app.arm_after_speech = False
-            follow = not mouth.speaking and time.time() < self.app.armed_until
+            # Awake (one wake word per conversation): your words are hers, no name needed.
+            awake = turn.state is not State.STANDBY
+            follow = not mouth.speaking and (
+                awake or time.time() < self.app.armed_until
+            )
             # While EDITH talks (and for the room's echo just after) its own voice reaches the
             # mic, so only a much louder voice counts.
             echoing = mouth.speaking or time.time() - mouth.last_spoke < 0.6
@@ -862,6 +897,7 @@ class Ears:
                 if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
                     mouth.stop()
                     turn.woke()
+                    stt.warm()  # loading while you finish the sentence
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
                 elif heard.strip():
@@ -898,13 +934,33 @@ class Ears:
             / 32768.0
         )
         heard = self.burst_text(wake, audio)
-        if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
-            log.info("Barge-in: %r", heard.strip()[:60])
+        from edith.live import conversation, latency, prefs
+        from edith.live_voice.turn import State
+
+        named = bool(_WAKE_ANY.search(heard))
+        awake = self.app.turn.state is not State.STANDBY
+        words = heard.strip()
+        by_voice = (
+            not named
+            and words
+            and not mouth.echo(words)  # her own voice coming back through the mic
+            and not _HALLUCINATION.match(words)
+            and conversation.interrupts(
+                named=False,
+                awake=awake,
+                voice_interrupt=prefs.load()["voice_interrupt"],
+                words=words,
+            )
+        )
+        if (named or by_voice) and voice_id.is_owner(audio, follow_up=not named):
+            log.info("Barge-in%s: %r", "" if named else " (voice)", words[:60])
+            latency.mark("barge_in")
             mouth.stop()
+            latency.mark("silent")
             self.app.brain.interrupt()
             self.app.turn.interrupted()
             self.app.set_state("hearing")
-            self._hear(stream, stt, frames, noise, wake_word=True)
+            self._hear(stream, stt, frames, noise, wake_word=named, armed=not named)
         else:
             mouth.player.duck(False)
             if heard.strip():
@@ -958,11 +1014,15 @@ class Ears:
                 if wake_word:
                     self._arm()
                 return
+        from edith.live import conversation, latency
+
+        latency.mark("speech_end")
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self.app.set_state("thinking")
         # beam 5 + the words EDITH hears most: as fast as greedy here, fewer mishearings
         # ("bug boundary"). For more accuracy set EDITH_DESKTOP_STT=small (about 4x slower on CPU).
-        segs, _ = stt.transcribe(
+        model = stt.get() if hasattr(stt, "get") else stt  # Lazy, or a model as is
+        segs, _ = model.transcribe(
             audio,
             language="en",
             beam_size=5,
@@ -971,6 +1031,7 @@ class Ears:
             hotwords=os.environ.get("EDITH_STT_HOTWORDS", "").strip() or None,
         )
         text = " ".join(seg.text for seg in segs).strip()
+        latency.mark("heard")
         named = bool(_WAKE_PREFIX.match(text))
         text = _WAKE_PREFIX.sub("", text).strip()
         log.info("Heard: %s", text[:200])
@@ -996,12 +1057,20 @@ class Ears:
         ):  # "stop everything": right here, not via the brain
             self.app._kill()
             return
-        if _STOP.match(text):
+        if conversation.is_sleep(
+            text
+        ):  # "go to sleep", "that's all": the conversation ends
             self.app.mouth.stop()
             self.app.conversing = False
             self.app.turn.standby()
+            self.app.mouth.say(conversation.GOING_QUIET)
+            return
+        if _STOP.match(text) or conversation.is_stop(text):
+            # "stop" / "wait": she stops talking and stops the task, and keeps listening.
+            self.app.interrupt(say=False)
             return
         self.app.conversing = True
+        self.app.turn.woke()  # every command keeps the conversation awake
         # The latest command wins: stop what EDITH is saying (and drop that answer's
         # stream) before asking. A task already running on the server keeps going (only
         # Esc twice stops it); the server holds this command until it ends.
@@ -1273,6 +1342,7 @@ class EdithApp:
         )
         self.arm_after_speech = False
         self.kill_seen = -1.0  # the last kill switch press this app has acted on
+        self.interrupt_seen = -1.0  # the last interrupt (HUD tap) this app has acted on
         self.state = ""
         self.icon = None
         self.done = False
@@ -1322,6 +1392,11 @@ class EdithApp:
                 if self.kill_seen >= 0 and kill_at > self.kill_seen:
                     self._silence()
                 self.kill_seen = kill_at
+                int_at = float(d.get("interrupt_at") or 0)
+                if self.interrupt_seen >= 0 and int_at > self.interrupt_seen:
+                    self.mouth.stop()  # the HUD's Interrupt: quiet here too, still awake
+                    self.brain.interrupt()
+                self.interrupt_seen = int_at
                 if (mood := d.get("mood") or "") != self.mood:
                     self.mood = mood
                     if self.state == "idle":  # repaint the orb now
@@ -1388,6 +1463,31 @@ class EdithApp:
         self.conversing = False
         self.turn.standby()
 
+    def interrupt(self, *_a, say: bool = True) -> None:
+        """Tap to interrupt: stop talking and stop the current task, keep listening
+        (still awake). The tray item, Ctrl+Alt+I, the HUD's Interrupt button and "stop"."""
+        from edith.live import latency
+
+        latency.mark("barge_in")
+        self.mouth.stop()
+        latency.mark("silent")
+        self.brain.interrupt()
+        if self.turn.state.name != "STANDBY":
+            self.turn.interrupted()
+
+        def tell() -> None:
+            try:
+                r = httpx.post(f"{API}/v1/edith/interrupt", timeout=4)
+                r.raise_for_status()
+                d = r.json()
+                self.interrupt_seen = float(d.get("at") or self.interrupt_seen)
+                if say and d.get("say") and d["say"] != "Okay.":
+                    self.mouth.say(d["say"])
+            except Exception:
+                log.warning("Interrupt: the server didn't answer", exc_info=True)
+
+        threading.Thread(target=tell, daemon=True, name="edith-interrupt").start()
+
     def _kill(self, *_a) -> None:
         """The kill switch (tray, Ctrl+Alt+K, "stop everything"). Silent at once; the
         signal file reaches the server even when its routes don't answer; the route
@@ -1416,14 +1516,30 @@ class EdithApp:
     def _hotkey(self) -> None:
         """Ctrl+Alt+K anywhere: the kill switch (polled: no global hook to get stuck)."""
         u = ctypes.windll.user32
-        was = False
+        was = was_tap = False
         while not self.done:
             down = all(u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0x12, 0x4B))
             if down and not was:
                 log.info("Kill switch: Ctrl+Alt+K")
                 threading.Thread(target=self._kill, daemon=True).start()
             was = down
+            tap = all(u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0x12, 0x49))
+            if tap and not was_tap:
+                log.info("Interrupt: Ctrl+Alt+I")
+                self.interrupt()
+            was_tap = tap
             time.sleep(0.04)
+
+    @staticmethod
+    def _voice_interrupt() -> bool:
+        from edith.live import prefs
+
+        return bool(prefs.load()["voice_interrupt"])
+
+    def _toggle_voice_interrupt(self, *_a) -> None:
+        from edith.live import prefs
+
+        prefs.save({"voice_interrupt": not self._voice_interrupt()})
 
     def _set_pilot(self, on: bool) -> None:
         try:
@@ -1465,7 +1581,13 @@ class EdithApp:
         ]
         return pystray.Menu(
             Item("EDITH", lambda *_: open_hud(), default=True),
+            Item("Interrupt (stop talking and the task, Ctrl+Alt+I)", self.interrupt),
             Item("Stop everything (kill switch, Ctrl+Alt+K)", self._kill),
+            Item(
+                "Interrupt by voice (talk over EDITH)",
+                self._toggle_voice_interrupt,
+                checked=lambda _i: self._voice_interrupt(),
+            ),
             pystray.Menu.SEPARATOR,
             Item(
                 'Listening ("EDITH")',

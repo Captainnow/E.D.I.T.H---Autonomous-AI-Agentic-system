@@ -8,6 +8,7 @@ import types
 import numpy as np
 
 from edith import edith_desktop as d
+from edith.live_voice.turn import State
 
 
 class Stream:
@@ -38,7 +39,12 @@ def make_ears(monkeypatch, text):
         armed_until=0.0,
         brain=types.SimpleNamespace(ask=asked.append),
         set_state=lambda st: None,
-        turn=types.SimpleNamespace(standby=lambda: None),
+        turn=types.SimpleNamespace(
+            standby=lambda: None,
+            woke=lambda: None,
+            interrupted=lambda: None,
+            state=State.STANDBY,  # asleep until her name is heard
+        ),
     )
     ears = d.Ears.__new__(d.Ears)
     ears.app = app
@@ -103,7 +109,64 @@ def test_voice_over_edith_only_ducks_her_unless_named(monkeypatch):
     called = []
     monkeypatch.setattr(ears, "_hear", lambda *a, **k: called.append(k))
     ears._talked_over(Stream(), None, stt, frames(), 300.0)
-    assert stopped == [1] and called == [{"wake_word": True}]
+    assert stopped == [1] and called == [{"wake_word": True, "armed": False}]
+
+
+def _awake_ears(monkeypatch, voice_interrupt: bool):
+    from edith.live import prefs
+
+    monkeypatch.setattr(
+        prefs, "load", lambda: {"voice_interrupt": voice_interrupt, "awake_min": 10}
+    )
+    ears, app, asked, _, stt = make_ears(monkeypatch, "")
+    stopped, called = [], []
+    app.turn.state = State.LISTENING  # awake: woken once, mid-conversation
+    app.mouth.player = types.SimpleNamespace(duck=lambda on: None)
+    app.mouth.stop = lambda: stopped.append(1)
+    app.brain.interrupt = lambda: None
+    monkeypatch.setattr(ears, "_hear", lambda *a, **k: called.append(k))
+    return ears, app, stt, stopped, called
+
+
+def test_awake_your_voice_interrupts_her_without_her_name(monkeypatch):
+    ears, app, stt, stopped, called = _awake_ears(monkeypatch, voice_interrupt=True)
+    ears.burst_text = lambda wake, audio: "no, open YouTube instead"
+    ears._talked_over(Stream(), None, stt, frames(), 300.0)
+    assert stopped == [1] and called == [{"wake_word": False, "armed": True}]
+
+
+def test_awake_her_own_echo_never_interrupts_her(monkeypatch):
+    ears, app, stt, stopped, called = _awake_ears(monkeypatch, voice_interrupt=True)
+    app.mouth.echo = lambda t: True  # what the mic heard is what she is saying
+    ears.burst_text = lambda wake, audio: "the weather in Chennai is sunny"
+    ears._talked_over(Stream(), None, stt, frames(), 300.0)
+    assert stopped == [] and called == []
+
+
+def test_tap_only_mode_ignores_voices_but_not_her_name(monkeypatch):
+    ears, app, stt, stopped, called = _awake_ears(monkeypatch, voice_interrupt=False)
+    ears.burst_text = lambda wake, audio: "no, open YouTube instead"
+    ears._talked_over(Stream(), None, stt, frames(), 300.0)
+    assert stopped == []  # only a tap (or "Edith, ...") stops her now
+    ears.burst_text = lambda wake, audio: "Edith, stop"
+    ears._talked_over(Stream(), None, stt, frames(), 300.0)
+    assert stopped == [1]
+
+
+def test_awake_commands_need_no_name_and_sleep_ends_it(monkeypatch):
+    ears, app, asked, said, stt = make_ears(monkeypatch, "open notepad")
+    woke = []
+    app.turn.woke = lambda: woke.append(1)
+    ears._hear(Stream(), stt, frames(), 300.0, wake_word=False, armed=True)
+    assert asked == ["open notepad"] and woke == [1]  # the conversation stays awake
+
+    ears2, app2, asked2, said2, stt2 = make_ears(
+        monkeypatch, "That's all, thanks Edith."
+    )
+    slept = []
+    app2.turn.standby = lambda: slept.append(1)
+    ears2._hear(Stream(), stt2, frames(), 300.0, wake_word=False, armed=True)
+    assert asked2 == [] and slept == [1] and "Going quiet" in said2[-1]
 
 
 def test_player_duck_lowers_and_restores_the_voice():

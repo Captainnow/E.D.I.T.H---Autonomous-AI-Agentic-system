@@ -20,6 +20,7 @@ its head and tail so one noisy command can't flood the model's context.
 from __future__ import annotations
 
 import base64
+import html
 import os
 import re
 import shutil
@@ -315,9 +316,57 @@ def run_now(language: str, code: str) -> dict[str, Any]:
             "note": f"stopped after the {timeout} s time limit",
         }
     out = p.stdout or ""
-    if p.stderr and p.stderr.strip():
-        out += ("\n[errors]\n" if out.strip() else "") + p.stderr
+    err = plain_errors(p.stderr or "")
+    if err.strip():
+        out += ("\n[errors]\n" if out.strip() else "") + err
     return {"exit": p.returncode, "output": clip(out) or "(no output)"}
+
+
+def plain_errors(text: str) -> str:
+    """PowerShell run with -EncodedCommand writes its errors as CLIXML when they are
+    captured. Turn that back into the message a person reads."""
+    if "CLIXML" not in text:
+        return text
+    parts = re.findall(r'<S S="(?:Error|Warning)">(.*?)</S>', text, re.S)
+    if not parts:
+        return re.sub(r"#?<\s*CLIXML\s*", "", text)
+    msg = "".join(parts)
+    msg = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), msg)
+    lines = [ln.rstrip() for ln in html.unescape(msg).splitlines() if ln.strip()]
+    noise = re.compile(
+        r"^\s*(At line:\d+|\+\s|\+\s*(CategoryInfo|FullyQualifiedErrorId))"
+    )
+    return "\n".join([ln for ln in lines if not noise.match(ln)] or lines)
+
+
+# "Start-Process inzx": only opening an app by its name. The launcher does that better
+# (Start menu, Store apps, the browser for sites) and needs no PowerShell or approval.
+_LAUNCH = re.compile(
+    r"""^\s*(?:Start-Process|start|saps|Invoke-Item|ii)\s+(?:-FilePath\s+)?(?P<q>["']?)"""
+    r"""(?P<t>[^"';|&\r\n$`(){}]+?)(?P=q)(?:\s+-(?:ErrorAction|WindowStyle)\s+\w+)*\s*;?\s*$""",
+    re.I,
+)
+
+
+def launch_target(language: str, code: str) -> str | None:
+    """The app a script only opens by name, or None (a path, a URL or anything more)."""
+    if language != "powershell":
+        return None
+    m = _LAUNCH.match(code or "")
+    if not m:
+        return None
+    t = m.group("t").strip()
+    if re.search(r"[\\/:%]", t) or re.search(
+        r"\.(exe|lnk|bat|cmd|ps1|msi|vbs)$", t, re.I
+    ):
+        return None  # a real path or program file: that stays a script, shown first
+    return t or None
+
+
+def _open(target: str, said: str) -> Any:
+    from edith.server import launcher
+
+    return launcher.open_anything(target, said or f"open {target}")
 
 
 def _language(args: dict[str, Any]) -> str:
@@ -337,6 +386,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"That script is too long ({len(code)} characters, limit {MAX_CODE}). Use a shorter one."
     if why := forbidden(code):
         return f"Refused: that would mean {why}, which EDITH never does. Tell the user it's blocked for safety."
+    if target := launch_target(language, code):
+        return _open(target, said)  # opening an app: the launcher, not a script
     if read_only(language, code):
         return {
             "untrusted": "a command run on the user's PC",
@@ -361,6 +412,9 @@ def execute(action: str, args: dict[str, Any]) -> str:
     code = str(args.get("code") or "")
     if why := forbidden(code):  # checked again: the held draft is data too
         return f"Refused: that would mean {why}."
+    if target := launch_target(_language(args), code):
+        out = _open(target, f"open {target}")  # the user said yes to opening it
+        return out if isinstance(out, str) else f"Opening {target}."
     res = run_now(_language(args), code)
     output = clip(res["output"], SPOKEN_OUTPUT)
     if res.get("note"):
