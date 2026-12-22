@@ -573,14 +573,18 @@ def syscheck() -> str:
     items.append(("Disk free", 100 - disk.percent, f"{disk.free / 2**30:.0f} GB free"))
     if (bat := psutil.sensors_battery()) is not None:
         items.append(("Battery", bat.percent, "charging" if bat.power_plugged else ""))
-    try:  # the cloud brain's gateway answers
-        import httpx
+    try:  # check configured cloud API pool first, then OmniRoute if no direct keys
+        score, detail = edith_brain.brain_health_summary()
+        if score > 0:
+            items.append(("Brain link", score, detail))
+        else:
+            import httpx
 
-        if httpx.get(f"{OMNIROUTE}/v1/models", timeout=3).status_code >= 500:
-            raise RuntimeError  # any answer (even 401: needs a key) means it's up
-        items.append(("Brain link", 100, "OmniRoute up"))
+            if httpx.get(f"{OMNIROUTE}/v1/models", timeout=3).status_code >= 500:
+                raise RuntimeError  # any answer (even 401: needs a key) means it's up
+            items.append(("Brain link", 100, "OmniRoute up"))
     except Exception:
-        items.append(("Brain link", 0, "OmniRoute down: local fallback"))
+        items.append(("Brain link", 0, "No cloud API key & OmniRoute down"))
     if ms := st["reply_ms"]:
         items.append(
             (

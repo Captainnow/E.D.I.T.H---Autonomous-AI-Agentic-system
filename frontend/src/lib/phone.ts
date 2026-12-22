@@ -125,6 +125,25 @@ export async function fetchHistory(limit = 30): Promise<HistoryEntry[]> {
   }
 }
 
+export async function clearHistory(keepLast = 0): Promise<{ cleared: number; remaining: number } | null> {
+  if (!isSynced()) {
+    const q = readQueue();
+    const kept = keepLast > 0 ? q.slice(-keepLast) : [];
+    localStorage.setItem(QUEUE, JSON.stringify(kept));
+    return { cleared: Math.max(0, q.length - kept.length), remaining: kept.length };
+  }
+  try {
+    const r = await fetch(`${hub()}/v1/edith/history?keep_last=${keepLast}&backup=true`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!r.ok) return null;
+    return (await r.json()) as { cleared: number; remaining: number };
+  } catch {
+    return null;
+  }
+}
+
 // ------------------------------------------------- Android speech in and out
 // Android's WebView has no Web Speech API, so the app's VoicePlugin (Kotlin)
 // uses the phone's own recognizer and text-to-speech.

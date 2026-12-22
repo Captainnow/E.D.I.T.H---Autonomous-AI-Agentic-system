@@ -77,21 +77,24 @@ def ask(q: str) -> str:
 
 def ci() -> None:
     print("CI (EDITH main)")
-    r = run(
-        [
-            "gh",
-            "run",
-            "list",
-            "-R",
-            REPO,
-            "-b",
-            "main",
-            "-L",
-            "20",
-            "--json",
-            "name,status,conclusion,headSha",
-        ]
-    )
+    try:
+        r = run(
+            [
+                "gh",
+                "run",
+                "list",
+                "-R",
+                REPO,
+                "-b",
+                "main",
+                "-L",
+                "20",
+                "--json",
+                "name,status,conclusion,headSha",
+            ]
+        )
+    except FileNotFoundError:
+        return check("gh run list (skipped: gh CLI not installed)", True, "install GitHub CLI to check CI")
     if r.returncode:
         return check("gh run list", False, r.stderr.strip()[:200])
     runs = json.loads(r.stdout)

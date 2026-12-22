@@ -42,9 +42,37 @@ _LOCAL_HF_ORGS = (
 
 
 def _load_keys() -> dict[str, str]:
-    """Read available cloud keys every call so live updates are picked up."""
+    """Read available cloud keys every call so live updates are picked up.
+
+    ~/.edith/cloud-keys.env takes precedence over stale OS environment variables
+    so updating a key in Settings or cloud-keys.env always takes effect immediately.
+    """
     keys: dict[str, str] = {}
-    # File first, then fall back to process environment
+    # Process env first (fallback for keys only set in OS environment)
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "NVIDIA_API_KEY",
+        "GROQ_API_KEY",
+        "CEREBRAS_API_KEY",
+        "MISTRAL_API_KEY",
+        "SAMBANOVA_API_KEY",
+        "HF_TOKEN",
+        "COHERE_API_KEY",
+        "TOGETHER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "ZAI_API_KEY",
+        "MINIMAX_API_KEY",
+        "ATLASCLOUD_API_KEY",
+        "EDITH_API_KEY",
+    ):
+        val = os.environ.get(name)
+        if val:
+            keys[name] = val
+    # File overrides OS env so user-managed keys in cloud-keys.env always win
     if _CLOUD_ENV_FILE.exists():
         for raw in _CLOUD_ENV_FILE.read_text(encoding="utf-8").splitlines():
             line = raw.strip()
@@ -56,20 +84,8 @@ def _load_keys() -> dict[str, str]:
                 ):
                     if len(val) >= 2:
                         val = val[1:-1]
-                keys[k.strip()] = val
-    # Process env can override (e.g. during testing)
-    for name in (
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "OPENROUTER_API_KEY",
-        "MINIMAX_API_KEY",
-        "ATLASCLOUD_API_KEY",
-    ):
-        val = os.environ.get(name)
-        if val:
-            keys[name] = val
+                if val:
+                    keys[k.strip()] = val
     return keys
 
 

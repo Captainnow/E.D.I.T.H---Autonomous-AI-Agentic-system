@@ -19,6 +19,7 @@ import re
 import smtplib
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -38,13 +39,13 @@ logger = logging.getLogger(__name__)
 # One keep-alive connection pool for every brain call: later tool rounds skip the
 # TLS handshake to the provider (~0.2-0.5 s each).
 _HTTP = httpx.Client(
-    timeout=httpx.Timeout(60, read=20),
+    timeout=httpx.Timeout(60, read=18),
     limits=httpx.Limits(
-        max_connections=10, max_keepalive_connections=5, keepalive_expiry=90
+        max_connections=16, max_keepalive_connections=8, keepalive_expiry=90
     ),
 )
 _RETRY_STATUS = {429, 500, 502, 503}  # busy or briefly down: worth one quick retry
-_RETRY_MAX_WAIT = 4.0  # longer waits (an exhausted quota) fall back instead
+_RETRY_MAX_WAIT = 2.0  # longer waits (an exhausted quota) fall back instead
 TOOL_RESULT_MAX = int(os.environ.get("EDITH_TOOL_RESULT_MAX", "6000"))
 OLD_TOOL_RESULT_MAX = 1200  # tool results from earlier rounds, once they are read
 
@@ -139,36 +140,1040 @@ _NO_BRAIN = (
 
 OMNIROUTE = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128").rstrip("/")
 CLOUD_MODEL = "edith-free"
-# The brain that picks tools; another model here falls back to the combo when it fails.
-# ponytail: measured 2026-12-15 on replayed real requests: Nemotron Super only *said* it
-# was acting, MiniMax M3.1 acted right but took ~60 s a command. The combo stays.
+# The brain that picks tools; another model here overrides the default.
 BRAIN_MODEL = os.environ.get("EDITH_BRAIN_MODEL", CLOUD_MODEL)
-# Any OpenAI-compatible provider instead of OmniRoute: EDITH_PROVIDER=gemini and its
-# key in ~/.edith/cloud-keys.env (EDITH_BRAIN_MODEL picks another model).
-# ponytail: one provider at a time; failover across providers is OmniRoute's job (#50).
+# OpenAI-compatible providers. Keys live in ~/.edith/cloud-keys.env (or process env).
+# Auto mode rotates across every configured free provider, picking the fastest healthy
+# one and cooling down any provider that times out, hits 429 quota, or returns 5xx.
 PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
-    # Defaults checked 2026-12-16; models come and go, so EDITH_BRAIN_MODEL overrides.
-    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-6-luna"),
-    "gemini": (
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-        "GEMINI_API_KEY",
-        "gemini-3.8-flash",
-    ),
-    "claude": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "claude-haiku-5-5"),
-    "glm": ("https://api.z.ai/api/paas/v4", "ZAI_API_KEY", "glm-5.3-flash"),
-    "deepseek": ("https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-chat"),
-    "openrouter": (
-        "https://openrouter.ai/api/v1",
-        "OPENROUTER_API_KEY",
-        "nvidia/nemotron-3.5-lightning:free",
-    ),
     "nvidia": (
         "https://integrate.api.nvidia.com/v1",
         "NVIDIA_API_KEY",
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ),
+    "gemini": (
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "GEMINI_API_KEY",
+        "gemini-3.5-flash-lite",
+    ),
+    "groq": (
+        "https://api.groq.com/openai/v1",
+        "GROQ_API_KEY",
+        "llama-3.3-70b-versatile",
+    ),
+    "cerebras": (
+        "https://api.cerebras.ai/v1",
+        "CEREBRAS_API_KEY",
+        "llama-3.3-70b",
+    ),
+    "openrouter": (
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEY",
+        "nvidia/nemotron-3.5-lightning:free",
+    ),
+    "mistral": (
+        "https://api.mistral.ai/v1",
+        "MISTRAL_API_KEY",
+        "mistral-small-latest",
+    ),
+    "sambanova": (
+        "https://api.sambanova.ai/v1",
+        "SAMBANOVA_API_KEY",
+        "Meta-Llama-3.3-70B-Instruct",
+    ),
+    "cohere": (
+        "https://api.cohere.ai/compatibility/v1",
+        "COHERE_API_KEY",
+        "command-a-03-2025",
+    ),
+    "huggingface": (
+        "https://router.huggingface.co/v1",
+        "HF_TOKEN",
+        "meta-llama/Llama-3.3-70B-Instruct",
+    ),
+    "together": (
+        "https://api.together.xyz/v1",
+        "TOGETHER_API_KEY",
+        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    ),
+    "deepseek": ("https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-chat"),
+    "glm": ("https://api.z.ai/api/paas/v4", "ZAI_API_KEY", "glm-5.3-flash"),
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-6-luna"),
+    "claude": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "claude-haiku-5-5"),
     "custom": ("", "EDITH_API_KEY", ""),  # any other: set EDITH_API_BASE too
 }
+
+# Metadata for Settings UI, auto-routing priority, and request quirks.
+PROVIDER_META: dict[str, dict[str, Any]] = {
+    "groq": {
+        "label": "Groq",
+        "free": True,
+        "priority": 1,
+        "signup": "https://console.groq.com/keys",
+        "models": [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+        ],
+    },
+    "cerebras": {
+        "label": "Cerebras",
+        "free": True,
+        "priority": 2,
+        "signup": "https://cloud.cerebras.ai/",
+        "models": ["llama-3.3-70b", "llama3.1-8b"],
+    },
+    "nvidia": {
+        "label": "NVIDIA NIM",
+        "free": True,
+        "priority": 3,
+        "signup": "https://build.nvidia.com/",
+        "no_reasoning": True,  # verified: 0.73s vs 5.56s with reasoning_effort="none"
+        "models": [
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+        ],
+    },
+    "gemini": {
+        "label": "Google Gemini",
+        "free": True,
+        "priority": 4,
+        "signup": "https://aistudio.google.com/apikey",
+        "drop_temperature": True,
+        "models": [
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-3.8-flash",
+        ],
+    },
+    "sambanova": {
+        "label": "SambaNova",
+        "free": True,
+        "priority": 5,
+        "signup": "https://cloud.sambanova.ai/apis",
+        "models": ["Meta-Llama-3.3-70B-Instruct", "Meta-Llama-3.1-8B-Instruct"],
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "free": True,
+        "free_only": True,
+        "priority": 6,
+        "signup": "https://openrouter.ai/keys",
+        "models": [
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "openrouter/free",
+            "z-ai/glm-5.3:free",
+            "prime-intellect/intellect-4:free",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+        ],
+    },
+    "mistral": {
+        "label": "Mistral",
+        "free": True,
+        "priority": 7,
+        "signup": "https://console.mistral.ai/api-keys/",
+        "models": ["mistral-small-latest", "open-mistral-nemo"],
+    },
+    "cohere": {
+        "label": "Cohere",
+        "free": True,
+        "priority": 8,
+        "signup": "https://dashboard.cohere.com/api-keys",
+        "models": ["command-a-03-2025", "command-r-08-2024"],
+    },
+    "huggingface": {
+        "label": "Hugging Face",
+        "free": True,
+        "priority": 9,
+        "signup": "https://huggingface.co/settings/tokens",
+        "models": [
+            "meta-llama/Llama-3.3-70B-Instruct",
+            "Qwen/Qwen2.5-72B-Instruct",
+        ],
+    },
+    "together": {
+        "label": "Together AI",
+        "free": False,
+        "priority": 10,
+        "signup": "https://api.together.xyz/settings/api-keys",
+        "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo"],
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "free": False,
+        "priority": 11,
+        "signup": "https://platform.deepseek.com/api_keys",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+    },
+    "glm": {
+        "label": "Z.AI (GLM)",
+        "free": True,
+        "priority": 12,
+        "signup": "https://z.ai/",
+        "models": ["glm-5.3-flash"],
+    },
+    "openai": {
+        "label": "OpenAI",
+        "free": False,
+        "priority": 13,
+        "signup": "https://platform.openai.com/api-keys",
+        "drop_temperature": True,
+        "models": ["gpt-6-luna"],
+    },
+    "claude": {
+        "label": "Anthropic Claude",
+        "free": False,
+        "priority": 14,
+        "signup": "https://console.anthropic.com/",
+        "models": ["claude-haiku-5-5"],
+    },
+    "custom": {
+        "label": "Custom OpenAI-compat",
+        "free": False,
+        "priority": 15,
+        "signup": "",
+        "models": [],
+    },
+}
+
+_BRAIN_HEALTH: dict[str, dict[str, Any]] = {}
+_MODEL_HEALTH: dict[tuple[str, str], dict[str, Any]] = {}
+_BRAIN_ACTIVE: dict[str, Any] = {
+    "provider": "",
+    "model": "",
+    "ms": 0,
+    "task": "",
+    "intensity": "",
+    "score": 0.0,
+    "reason": "",
+}
+
+
+@dataclass(frozen=True)
+class TaskProfile:
+    """Detected task type and intensity tier for smart model routing."""
+
+    task: str  # chat | pc | research | code | reasoning | creative
+    intensity: str  # low | medium | high
+    score: float  # 0.0 - 1.0
+    effort: str | None  # None | low | medium | high
+    max_tokens: int
+    reason: str
+
+
+# Task + intensity -> preferred (provider, model) list.
+# Every OpenRouter entry is strictly free (:free or openrouter/free) so auto
+# routing never spends credits. Only configured providers are considered.
+_TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
+    ("chat", "low"): [
+        ("groq", "llama-3.1-8b-instant"),
+        ("cerebras", "llama3.1-8b"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "liquid/lfm-3-1.7b:free"),
+        ("sambanova", "Meta-Llama-3.1-8B-Instruct"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("chat", "medium"): [
+        ("gemini", "gemini-3.5-flash"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("cerebras", "llama-3.3-70b"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("pc", "low"): [
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "openrouter/free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+    ],
+    ("pc", "medium"): [
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "openrouter/free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("groq", "llama-3.3-70b-versatile"),
+    ],
+    ("pc", "high"): [
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "openrouter/free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("openrouter", "prime-intellect/intellect-4:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+    ],
+    ("research", "low"): [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("research", "medium"): [
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("research", "high"): [
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "prime-intellect/intellect-4:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("creative", "low"): [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("creative", "medium"): [
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("creative", "high"): [
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("code", "low"): [
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("groq", "qwen/qwen3-32b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("code", "medium"): [
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("groq", "qwen/qwen3-32b"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("deepseek", "deepseek-chat"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("code", "high"): [
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "prime-intellect/intellect-4:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("deepseek", "deepseek-reasoner"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-flash"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("reasoning", "low"): [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("reasoning", "medium"): [
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("reasoning", "high"): [
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "prime-intellect/intellect-4:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("deepseek", "deepseek-reasoner"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("gemini", "gemini-2.5-flash"),
+        ("openrouter", "openrouter/free"),
+    ],
+    ("chat", "high"): [
+        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "z-ai/glm-5.3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "google/gemma-4-31b-it:free"),
+        ("openrouter", "openrouter/free"),
+    ],
+}
+
+_GREETING_RE = re.compile(
+    r"^\s*(?:hey|hi|hello|yo|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|"
+    r"ok(ay)?|cool|nice|great|bye|goodbye|yes|no|yep|nope|sure|haan?|hmm+)"
+    r"(?:\s+(?:edith|sir|bro|buddy|there))?[\s.!?]*$",
+    re.I,
+)
+_CODE_TASK_RE = re.compile(
+    r"\b(?:code|coding|script|program|debug|bug|traceback|stack\s*trace|exception|refactor|"
+    r"implement|regex|sql|query|compile|build|pytest|unittest|docker|kubernetes|"
+    r"git\s+(?:commit|merge|rebase|diff)|api\s+endpoint|python|javascript|typescript|rust|"
+    r"golang|java|c\+\+|html|css|react|fastapi)\b",
+    re.I,
+)
+_DEEP_INTENSITY_RE = re.compile(
+    r"\b(?:deep(?:ly)?|thorough(?:ly)?|careful(?:ly)?|in\s+detail|detailed|step[\s-]+by[\s-]+step|"
+    r"comprehensive|architect(?:ure)?|trade[\s-]*offs?|prove|rigorous|from\s+scratch|end[\s-]+to[\s-]+end)\b",
+    re.I,
+)
+_RESEARCH_TASK_RE = re.compile(
+    r"\b(?:search|look\s+up|find\s+out|research|latest|news|compare\s+prices?|summari[sz]e|"
+    r"what(?:'s| is)\s+happening|current\s+price|fact[\s-]*check)\b",
+    re.I,
+)
+_PLAN_REASONING_RE = re.compile(
+    r"\b(?:plan|strategy|roadmap|analy[sz]e|compare|evaluate|pros\s+and\s+cons|why\s+does|"
+    r"explain\s+how|solve|calculate|derive|optimiz[ea])\b",
+    re.I,
+)
+_OPENROUTER_HEADERS = {
+    "HTTP-Referer": "https://github.com/edith",
+    "X-Title": "E.D.I.T.H",
+}
+
+
+def _is_free_openrouter_model(model: str) -> bool:
+    """True only for zero-cost OpenRouter model IDs."""
+    m = (model or "").strip().lower()
+    return m == "openrouter/free" or m.endswith(":free")
+
+
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                return " ".join(
+                    str(part.get("text", ""))
+                    for part in c
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+    return ""
+
+
+def classify_task(
+    text: str,
+    *,
+    page_task: bool = False,
+    focused: bool = False,
+    rounds: int = 0,
+) -> TaskProfile:
+    """Classify a prompt into (task, intensity, effort, max_tokens) for routing."""
+    raw = (text or "").strip()
+    if not raw and not page_task and not focused:
+        return TaskProfile("chat", "low", 0.0, None, 600, "empty prompt")
+
+    if raw and _GREETING_RE.fullmatch(raw) and not page_task and not focused and rounds == 0:
+        return TaskProfile("chat", "low", 0.05, None, 400, "quick greeting")
+
+    from edith.learning.routing.complexity import score_complexity
+
+    cx = score_complexity(raw)
+    sig = cx.signals
+    score = float(cx.score)
+    reasons: list[str] = []
+
+    has_code = bool(sig.get("has_code") or _CODE_TASK_RE.search(raw))
+    has_math = bool(sig.get("has_math"))
+    has_reasoning = bool(
+        sig.get("has_reasoning") or sig.get("has_multi_step") or _PLAN_REASONING_RE.search(raw)
+    )
+    has_creative = bool(sig.get("has_creative"))
+    has_research = bool(_RESEARCH_TASK_RE.search(raw))
+    has_deep = bool(_DEEP_INTENSITY_RE.search(raw))
+    has_pc = bool(page_task or focused or _PC_TASK.search(raw))
+
+    if has_code:
+        task = "code"
+        score = max(score, 0.42)
+        reasons.append("code")
+    elif has_math or (has_reasoning and (has_deep or sig.get("has_multi_step") or score >= 0.4)):
+        task = "reasoning"
+        score = max(score, 0.45)
+        reasons.append("math/reasoning")
+    elif has_pc and not has_creative:
+        task = "pc"
+        if page_task:
+            score = max(score, 0.32)
+            reasons.append("page action")
+        else:
+            reasons.append("pc action")
+    elif has_research:
+        task = "research"
+        score = max(score, 0.28)
+        reasons.append("research")
+    elif has_creative:
+        task = "creative"
+        score = max(score, 0.30)
+        reasons.append("creative")
+    elif has_reasoning:
+        task = "reasoning"
+        score = max(score, 0.32)
+        reasons.append("analysis")
+    else:
+        task = "chat"
+        reasons.append("chat")
+
+    if has_deep:
+        score += 0.22
+        reasons.append("deep cue")
+    if rounds == 1:
+        score += 0.08
+        reasons.append("round 1")
+    elif rounds == 2:
+        score += 0.18
+        reasons.append("round 2")
+    elif rounds >= 3:
+        score = max(score + 0.30, 0.55)
+        reasons.append(f"round {rounds}")
+
+    score = max(0.0, min(1.0, round(score, 3)))
+    if score < 0.25:
+        intensity = "low"
+        effort: str | None = None
+        max_tokens = 600
+    elif score < 0.52:
+        intensity = "medium"
+        effort = "low" if (page_task and rounds == 0) else None
+        max_tokens = 1400
+    else:
+        intensity = "high"
+        effort = "high" if (task in ("code", "reasoning") and score >= 0.72) else "medium"
+        max_tokens = 3200
+
+    return TaskProfile(
+        task=task,
+        intensity=intensity,
+        score=score,
+        effort=effort,
+        max_tokens=max_tokens,
+        reason=", ".join(reasons) or task,
+    )
+
+
+def _brain_prefs_file():  # noqa: ANN202
+    from edith.core.paths import get_config_dir
+
+    return get_config_dir() / "brain-prefs.json"
+
+
+def _load_brain_prefs() -> dict[str, str]:
+    default_mode = os.environ.get("EDITH_BRAIN_MODE", "auto").strip().lower()
+    if default_mode not in ("auto", "manual"):
+        default_mode = "auto"
+    prefs = {"mode": default_mode, "provider": "", "model": ""}
+    try:
+        path = _brain_prefs_file()
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if raw.get("mode") in ("auto", "manual"):
+                    prefs["mode"] = raw["mode"]
+                if isinstance(raw.get("provider"), str):
+                    prefs["provider"] = raw["provider"].strip().lower()
+                if isinstance(raw.get("model"), str):
+                    prefs["model"] = raw["model"].strip()
+    except Exception:
+        logger.warning("Could not read brain-prefs.json", exc_info=True)
+    return prefs
+
+
+def _save_brain_prefs(
+    mode: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+) -> dict[str, str]:
+    prefs = _load_brain_prefs()
+    if mode in ("auto", "manual"):
+        prefs["mode"] = mode
+    if provider is not None:
+        prefs["provider"] = provider.strip().lower()
+    if model is not None:
+        prefs["model"] = model.strip()
+    path = _brain_prefs_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    return prefs
+
+
+def _provider_key(name: str) -> str:
+    if name not in PROVIDERS:
+        return ""
+    from edith.server.cloud_router import _load_keys
+
+    key_name = PROVIDERS[name][1]
+    return (_load_keys().get(key_name, "") or os.environ.get(key_name, "")).strip()
+
+
+def _configured_providers() -> list[str]:
+    """Every provider with a usable API key (and base URL for custom)."""
+    out = []
+    for name in PROVIDERS:
+        if name == "custom" and not os.environ.get("EDITH_API_BASE", "").strip():
+            continue
+        if _provider_key(name):
+            out.append(name)
+    return out
+
+
+def _cooldown_seconds(exc: Exception | str) -> float:
+    msg = str(exc).lower()
+    if "401" in msg or "403" in msg or "unauthorized" in msg or "invalid api key" in msg:
+        return 600.0
+    if "404" in msg or "not found" in msg or "400" in msg or "bad request" in msg:
+        return 300.0
+    if "429" in msg or "quota" in msg or "rate limit" in msg:
+        return 180.0
+    return 60.0  # timeout / 503 / connection hiccup
+
+
+def _note_brain_ok(
+    provider: str,
+    model: str,
+    ms: int,
+    profile: TaskProfile | None = None,
+) -> None:
+    now = time.time()
+    mprev = _MODEL_HEALTH.get((provider, model)) or {}
+    mold = mprev.get("ms") or 0
+    mema = int(mold * 0.4 + ms * 0.6) if mold else ms
+    _MODEL_HEALTH[(provider, model)] = {
+        "ok": True,
+        "ms": mema,
+        "last_ms": ms,
+        "failures": 0,
+        "cooldown_until": 0.0,
+        "last_error": "",
+        "checked_at": now,
+    }
+    prev = _BRAIN_HEALTH.get(provider) or {}
+    old_ms = prev.get("ms") or 0
+    ema = int(old_ms * 0.4 + ms * 0.6) if old_ms else ms
+    _BRAIN_HEALTH[provider] = {
+        "ok": True,
+        "ms": ema,
+        "last_ms": ms,
+        "failures": 0,
+        "cooldown_until": 0.0,
+        "last_error": "",
+        "model": model,
+        "checked_at": now,
+    }
+    _BRAIN_ACTIVE.update(
+        provider=provider,
+        model=model,
+        ms=ms,
+        task=profile.task if profile else _BRAIN_ACTIVE.get("task", ""),
+        intensity=profile.intensity if profile else _BRAIN_ACTIVE.get("intensity", ""),
+        score=profile.score if profile else _BRAIN_ACTIVE.get("score", 0.0),
+        reason=profile.reason if profile else _BRAIN_ACTIVE.get("reason", ""),
+    )
+
+
+def _note_brain_err(provider: str, model: str, exc: Exception | str) -> None:
+    now = time.time()
+    cd = _cooldown_seconds(exc)
+    err_text = str(exc)[:240]
+    mprev = _MODEL_HEALTH.get((provider, model)) or {}
+    _MODEL_HEALTH[(provider, model)] = {
+        "ok": False,
+        "ms": mprev.get("ms", 0),
+        "last_ms": mprev.get("last_ms", 0),
+        "failures": int(mprev.get("failures", 0)) + 1,
+        "cooldown_until": now + cd,
+        "last_error": err_text,
+        "checked_at": now,
+    }
+    low = err_text.lower()
+    provider_wide = (
+        "401" in low
+        or "403" in low
+        or "unauthorized" in low
+        or "invalid api key" in low
+    )
+    prev = _BRAIN_HEALTH.get(provider) or {}
+    # Only cool down the entire provider on auth errors or when no other
+    # healthy model is known on it; OpenRouter rotates to its next :free model.
+    other_models = [
+        m
+        for (p, m), h in _MODEL_HEALTH.items()
+        if p == provider and m != model and h.get("cooldown_until", 0.0) <= now
+    ]
+    prov_cooldown = now + cd if (provider_wide or (provider != "openrouter" and not other_models)) else prev.get("cooldown_until", 0.0)
+    _BRAIN_HEALTH[provider] = {
+        "ok": False if provider_wide else prev.get("ok", False),
+        "ms": prev.get("ms", 0),
+        "last_ms": prev.get("last_ms", 0),
+        "failures": int(prev.get("failures", 0)) + 1,
+        "cooldown_until": prov_cooldown,
+        "last_error": err_text,
+        "model": model,
+        "checked_at": now,
+    }
+
+
+def _default_model_for(provider: str) -> str:
+    env_prov = os.environ.get("EDITH_PROVIDER", "").strip().lower()
+    env_model = os.environ.get("EDITH_BRAIN_MODEL", "").strip()
+    if provider == env_prov and env_model and env_model != CLOUD_MODEL:
+        return env_model
+    return PROVIDERS.get(provider, ("", "", CLOUD_MODEL))[2]
+
+
+def _is_cooling(provider: str, model: str, now: float) -> float:
+    """Cooldown end timestamp if this provider or model is cooling down, else 0."""
+    ph = _BRAIN_HEALTH.get(provider) or {}
+    mh = _MODEL_HEALTH.get((provider, model)) or {}
+    p_cd = float(ph.get("cooldown_until", 0.0))
+    m_cd = float(mh.get("cooldown_until", 0.0))
+    # Provider-wide cooldown only applies to auth errors (or single-model cooldown)
+    if p_cd > now and ("401" in str(ph.get("last_error", "")) or "403" in str(ph.get("last_error", ""))):
+        return max(p_cd, m_cd)
+    return m_cd if m_cd > now else (p_cd if p_cd > now and provider != "openrouter" else 0.0)
+
+
+def _task_pref_candidates(
+    profile: TaskProfile, configured: set[str]
+) -> list[tuple[str, str]]:
+    """Configured (provider, model) pairs tailored to a task & intensity profile."""
+    prefs = (
+        _TASK_MODEL_PREFS.get((profile.task, profile.intensity))
+        or _TASK_MODEL_PREFS.get((profile.task, "medium"))
+        or _TASK_MODEL_PREFS[("chat", "low")]
+    )
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for p, m in prefs:
+        if p not in configured:
+            continue
+        if p == "openrouter" and not _is_free_openrouter_model(m):
+            continue
+        if (p, m) not in seen:
+            seen.add((p, m))
+            out.append((p, m))
+    return out
+
+
+def _candidate_providers(
+    preferred_provider: str | None = None,
+    preferred_model: str | None = None,
+    task_profile: TaskProfile | None = None,
+) -> list[tuple[str, str]]:
+    """Ordered (provider, model) candidates for a request.
+
+    In auto mode with a TaskProfile, prefers healthy task/intensity-matched
+    models across all configured providers (with OpenRouter strictly free-only),
+    then appends remaining configured providers by latency/priority, and puts
+    cooled-down pairs last. Manual pins always stay first.
+    """
+    configured = _configured_providers()
+    if not configured:
+        return [("", preferred_model or BRAIN_MODEL)]
+    configured_set = set(configured)
+    now = time.time()
+    prefs = _load_brain_prefs()
+    pin_prov = (preferred_provider or "").strip().lower()
+    pin_model = (preferred_model or "").strip()
+    if pin_model == CLOUD_MODEL:
+        pin_model = ""
+    if not pin_prov and prefs["mode"] == "manual" and prefs["provider"] in configured_set:
+        pin_prov = prefs["provider"]
+        pin_model = pin_model or prefs["model"]
+
+    def rank_provider(p: str) -> tuple[int, float, int]:
+        h = _BRAIN_HEALTH.get(p) or {}
+        cooling = 1 if h.get("cooldown_until", 0.0) > now else 0
+        if cooling:
+            return (1, h["cooldown_until"], PROVIDER_META.get(p, {}).get("priority", 99))
+        ms = h.get("ms") or 0
+        prio = PROVIDER_META.get(p, {}).get("priority", 99)
+        return (0, float(ms) if ms > 0 else float(prio * 1500), prio)
+
+    # Cold start with an explicit EDITH_PROVIDER + model call (keeps caller pins intact)
+    env_p = os.environ.get("EDITH_PROVIDER", "").strip().lower()
+    cold_env_pin = (
+        not pin_prov
+        and prefs["mode"] == "auto"
+        and bool(env_p)
+        and env_p in configured_set
+        and bool(pin_model)
+        and not any((_BRAIN_HEALTH.get(p) or {}).get("ms") for p in configured)
+    )
+    if cold_env_pin:
+        pin_prov = env_p
+
+    base_ordered = sorted(configured, key=rank_provider)
+    if not pin_prov and not any((_BRAIN_HEALTH.get(p) or {}).get("ms") for p in configured):
+        if env_p in configured_set:
+            base_ordered = [env_p, *[p for p in base_ordered if p != env_p]]
+
+    base_pairs: list[tuple[str, str]] = []
+    for p in base_ordered:
+        m = _default_model_for(p)
+        if prefs["mode"] == "manual" and p == prefs["provider"] and prefs["model"]:
+            m = prefs["model"]
+        base_pairs.append((p, m))
+
+    healthy: list[tuple[str, str]] = []
+    cooling: list[tuple[float, tuple[str, str]]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def push(p: str, m: str) -> None:
+        if not p or p not in configured_set or not m:
+            return
+        if (p, m) in seen:
+            return
+        seen.add((p, m))
+        cd = _is_cooling(p, m, now)
+        if cd > now:
+            cooling.append((cd, (p, m)))
+        else:
+            healthy.append((p, m))
+
+    if pin_prov and pin_prov in configured_set:
+        pm = pin_model or (
+            prefs["model"]
+            if prefs["mode"] == "manual" and prefs["provider"] == pin_prov and prefs["model"]
+            else _default_model_for(pin_prov)
+        )
+        # Keep explicit manual or caller pins strictly first even if cooling
+        seen.add((pin_prov, pm))
+        healthy.append((pin_prov, pm))
+
+    if task_profile is not None and prefs["mode"] == "auto" and not cold_env_pin:
+        for p, m in _task_pref_candidates(task_profile, configured_set):
+            push(p, m)
+
+    for p, m in base_pairs:
+        push(p, m)
+
+    # Always keep OpenRouter's guaranteed-free auto router as last OpenRouter safety net
+    if "openrouter" in configured_set and prefs["mode"] == "auto":
+        push("openrouter", "openrouter/free")
+
+    cooling.sort(key=lambda item: item[0])
+    return [*healthy, *(pair for _, pair in cooling)]
+
+
+def _apply_provider_quirks(
+    body: dict[str, Any],
+    provider: str,
+    url: str,
+    messages: list[dict[str, Any]],
+    effort: str | None = None,
+) -> dict[str, Any]:
+    """Adjust request payload per provider (verified against live APIs)."""
+    meta = PROVIDER_META.get(provider, {})
+    if "generativelanguage.googleapis.com" in url:
+        body["messages"] = _gemini_signed(messages)
+        body.pop("temperature", None)  # newer Gemini models want their own default
+        body.pop("reasoning_effort", None)
+    else:
+        body["messages"] = _plain(messages)
+        if meta.get("drop_temperature") or "api.openai.com" in url:
+            body.pop("temperature", None)
+        model_id = str(body.get("model") or "")
+        if provider == "openrouter":
+            no_reason = meta.get("no_reasoning_models") or set()
+            if effort and model_id not in no_reason:
+                body["reasoning_effort"] = effort
+            else:
+                body.pop("reasoning_effort", None)
+        elif meta.get("no_reasoning"):
+            # Verified live: NVIDIA nemotron-3.5-lightning takes 0.73s with "none" vs 5.56s without.
+            body["reasoning_effort"] = effort or "none"
+        else:
+            body.pop("reasoning_effort", None)
+    return body
+
+
+def _update_cloud_key(key_name: str, value: str) -> None:
+    """Safely insert/update/remove a key in ~/.edith/cloud-keys.env, keeping comments."""
+    from edith.core.paths import get_config_dir
+
+    path = get_config_dir() / "cloud-keys.env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    val = value.strip()
+    if "\n" in val or "\r" in val:
+        raise ValueError("Invalid key value")
+    pat = re.compile(rf"^\s*{re.escape(key_name)}\s*=")
+    found = False
+    new_lines: list[str] = []
+    for ln in lines:
+        if pat.match(ln):
+            found = True
+            if val:
+                new_lines.append(f"{key_name}={val}")
+            # empty value removes the key line
+        else:
+            new_lines.append(ln)
+    if val and not found:
+        new_lines.append(f"{key_name}={val}")
+    path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    if val:
+        os.environ[key_name] = val
+    else:
+        os.environ.pop(key_name, None)
+
+
+def brain_status() -> dict[str, Any]:
+    """Full status for the Settings UI and voice queries (never includes API keys)."""
+    prefs = _load_brain_prefs()
+    now = time.time()
+    configured = set(_configured_providers())
+    candidates = _candidate_providers()
+    providers_out = []
+    for name, (base, key_name, default_model) in PROVIDERS.items():
+        meta = PROVIDER_META.get(name, {})
+        h = _BRAIN_HEALTH.get(name) or {}
+        cooling_for = max(0, int(h.get("cooldown_until", 0.0) - now))
+        providers_out.append(
+            {
+                "id": name,
+                "label": meta.get("label", name.title()),
+                "key_name": key_name,
+                "configured": name in configured,
+                "free": bool(meta.get("free", False)),
+                "signup": meta.get("signup", ""),
+                "default_model": default_model,
+                "active_model": _default_model_for(name)
+                if not (prefs["mode"] == "manual" and prefs["provider"] == name and prefs["model"])
+                else prefs["model"],
+                "models": meta.get("models", [default_model] if default_model else []),
+                "priority": meta.get("priority", 99),
+                "ok": h.get("ok"),
+                "ms": h.get("ms", 0),
+                "last_error": h.get("last_error", ""),
+                "cooldown_s": cooling_for,
+                "base_url": base,
+            }
+        )
+    providers_out.sort(key=lambda p: (not p["configured"], p["priority"]))
+    task_routes: dict[str, dict[str, str]] = {}
+    if configured:
+        for task in ("chat", "pc", "research", "creative", "code", "reasoning"):
+            task_routes[task] = {}
+            for intensity in ("low", "medium", "high"):
+                cands = _task_pref_candidates(
+                    TaskProfile(task, intensity, 0.0, None, 0, ""), configured
+                )
+                if cands:
+                    p0, m0 = cands[0]
+                    task_routes[task][intensity] = f"{p0}/{m0}"
+    return {
+        "mode": prefs["mode"],
+        "provider": prefs["provider"],
+        "model": prefs["model"],
+        "openrouter_free_only": True,
+        "active": {
+            "provider": _BRAIN_ACTIVE["provider"] or (candidates[0][0] if candidates else ""),
+            "model": _BRAIN_ACTIVE["model"] or _BRAIN["model"] or (candidates[0][1] if candidates else ""),
+            "ms": _BRAIN_ACTIVE["ms"] or _BRAIN["ms"],
+            "task": _BRAIN_ACTIVE.get("task", ""),
+            "intensity": _BRAIN_ACTIVE.get("intensity", ""),
+            "score": _BRAIN_ACTIVE.get("score", 0.0),
+            "reason": _BRAIN_ACTIVE.get("reason", ""),
+        },
+        "order": [{"provider": p, "model": m} for p, m in candidates if p],
+        "task_routes": task_routes,
+        "configured_count": len(configured),
+        "providers": providers_out,
+    }
+
+
+def brain_health_summary() -> tuple[int, str]:
+    """(0-100 score, detail) for self_dev.syscheck()."""
+    configured = _configured_providers()
+    if not configured:
+        return 0, "No cloud API keys configured"
+    now = time.time()
+    healthy = [
+        p
+        for p in configured
+        if (_BRAIN_HEALTH.get(p) or {}).get("cooldown_until", 0.0) <= now
+    ]
+    if not healthy:
+        return 25, f"{len(configured)} key(s) configured, all cooling down"
+    active = _BRAIN_ACTIVE.get("provider") or healthy[0]
+    ms = (_BRAIN_HEALTH.get(active) or {}).get("ms", 0)
+    ms_note = f", {ms} ms" if ms else ""
+    return 100, f"{len(healthy)}/{len(configured)} free APIs ready (active: {active}{ms_note})"
+
+
+def probe_providers(target: str = "") -> dict[str, Any]:
+    """Test one or all configured providers concurrently and update health/latency."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    configured = _configured_providers()
+    targets = (
+        [target.strip().lower()]
+        if target and target.strip().lower() in configured
+        else configured
+    )
+    if not targets:
+        return {"results": [], **brain_status()}
+
+    def check_one(prov: str) -> dict[str, Any]:
+        model = _default_model_for(prov)
+        url, headers, model_id = _endpoint(model, prov)
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "Reply OK"}],
+            "max_tokens": 16,
+        }
+        _apply_provider_quirks(body, prov, url, body["messages"])
+        req_headers = (
+            {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
+        )
+        t0 = time.monotonic()
+        try:
+            r = httpx.post(url, json=body, headers=req_headers, timeout=12.0)
+            ms = int((time.monotonic() - t0) * 1000)
+            if r.status_code >= 400:
+                msg = f"HTTP {r.status_code}: {r.text[:160]}"
+                _note_brain_err(prov, model_id, msg)
+                return {"provider": prov, "model": model_id, "ok": False, "ms": ms, "error": msg}
+            _note_brain_ok(prov, model_id, ms)
+            return {"provider": prov, "model": model_id, "ok": True, "ms": ms, "error": ""}
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            _note_brain_err(prov, model_id, exc)
+            return {"provider": prov, "model": model_id, "ok": False, "ms": ms, "error": str(exc)[:200]}
+
+    with ThreadPoolExecutor(max_workers=min(6, len(targets))) as ex:
+        results = list(ex.map(check_one, targets))
+    return {"results": results, **brain_status()}
 
 
 def _endpoint(
@@ -184,9 +1189,11 @@ def _endpoint(
     base, key_name, default = PROVIDERS[name]
     if not provider:  # EDITH_API_BASE belongs to the main provider only
         base = os.environ.get("EDITH_API_BASE", base)
+    elif name == "custom":
+        base = os.environ.get("EDITH_API_BASE", base)
     base = base.rstrip("/")
-    key = os.environ.get(key_name) or _load_keys().get(key_name, "")
-    if model == CLOUD_MODEL:  # OmniRoute's combo name means nothing to a provider
+    key = (_load_keys().get(key_name, "") or os.environ.get(key_name, "")).strip()
+    if not model or model == CLOUD_MODEL:  # OmniRoute's combo name means nothing to a provider
         model = default
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
@@ -706,55 +1713,75 @@ def _gemini_signed(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
-    """One non-streamed completion: cloud combo first, local model as backup."""
-    url, headers, model = _endpoint(CLOUD_MODEL)
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
-    if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
-        body["reasoning_effort"] = "none"
-    if tools:
-        body["tools"] = _tools()
-    if "generativelanguage.googleapis.com" in url:
-        body["messages"] = _gemini_signed(messages)
-    elif headers:
-        body["messages"] = _plain(messages)
-    try:
-        t = time.time()
-        r = _HTTP.post(url, json=body, headers=headers, timeout=60)
-        if (
-            r.status_code in _RETRY_STATUS
-            and headers
-            and (wait := _retry_wait(r)) is not None
-        ):
-            time.sleep(wait)
-            r = _HTTP.post(url, json=body, headers=headers, timeout=60)
-        r.raise_for_status()
-        data = r.json()
-        _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        return data["choices"][0]["message"]
-    except Exception as exc:
-        fb = _fallback_provider()
-        if fb:
-            logger.warning("Cloud brain failed (%s); trying %s", exc, fb)
-            try:
-                url, headers, model = _endpoint(CLOUD_MODEL, fb)
-                r = _HTTP.post(
-                    url,
-                    json={**body, "model": model, "messages": _plain(messages)},
-                    headers=headers,
-                    timeout=60,
-                )
-                r.raise_for_status()
-                return r.json()["choices"][0]["message"]
-            except Exception as exc2:
-                exc = exc2
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
+def _chat(
+    messages: list[dict[str, Any]],
+    tools: bool,
+    task_profile: TaskProfile | None = None,
+) -> dict[str, Any]:
+    """One non-streamed completion: routes by task & intensity across configured providers, then local."""
+    profile = task_profile or classify_task(_last_user_text(messages))
+    candidates = _candidate_providers(task_profile=profile)
+    last_exc: Exception | None = None
+    for idx, (prov, model_name) in enumerate(candidates):
+        url, headers, model = _endpoint(model_name, prov or None)
+        req_headers = (
+            {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
         )
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max(700, profile.max_tokens),
+        }
+        if not headers:  # OmniRoute
+            body["reasoning_effort"] = "none"
+        else:
+            _apply_provider_quirks(
+                body, prov, url, messages, effort=profile.effort
+            )
+        if tools:
+            body["tools"] = _tools()
         try:
-            return _local(messages)
-        except Exception:
-            return {"role": "assistant", "content": _NO_BRAIN}
+            t = time.time()
+            timeout_s = 25 if idx < len(candidates) - 1 else 60
+            r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
+            if (
+                r.status_code in _RETRY_STATUS
+                and headers
+                and idx == len(candidates) - 1
+                and (wait := _retry_wait(r)) is not None
+            ):
+                time.sleep(wait)
+                r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
+            r.raise_for_status()
+            data = r.json()
+            ms = int((time.time() - t) * 1000)
+            used_model = data.get("model", "") or model
+            _BRAIN.update(model=used_model, ms=ms)
+            if prov:
+                _note_brain_ok(prov, used_model, ms, profile=profile)
+            return data["choices"][0]["message"]
+        except Exception as exc:
+            last_exc = exc
+            if prov:
+                _note_brain_err(prov, model, exc)
+            logger.warning(
+                "Cloud brain %s (%s) [%s/%s] failed (%s)%s",
+                prov or "omniroute",
+                model,
+                profile.task,
+                profile.intensity,
+                exc,
+                "; trying next candidate" if idx < len(candidates) - 1 else "",
+            )
+    logger.warning(
+        "All cloud brains failed (%s); using local %s without tools",
+        last_exc,
+        LOCAL_MODEL,
+    )
+    try:
+        return _local(messages)
+    except Exception:
+        return {"role": "assistant", "content": _NO_BRAIN}
 
 
 def _chat_stream(  # -> Generator[str, None, dict]
@@ -763,118 +1790,129 @@ def _chat_stream(  # -> Generator[str, None, dict]
     model: str = BRAIN_MODEL,
     effort: str | None = None,
     provider: str | None = None,
+    task_profile: TaskProfile | None = None,
 ):
     """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). The combo, then the local model, if it fails first."""
-    url, headers, model_id = _endpoint(model, provider)
-    body = {
-        "model": model_id,
-        "messages": messages,
-        "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
-        "reasoning_effort": effort or os.environ.get("EDITH_BRAIN_EFFORT", "none"),
-        "temperature": float(
-            os.environ.get("EDITH_BRAIN_TEMP", "0.2")
-        ),  # steady tool picks
-        "stream": True,
-        "tools": _tools(own_browser),
-    }
-    if headers:  # a provider directly: some reject reasoning_effort
-        body.pop("reasoning_effort")
-        if "api.openai.com" in url:  # OpenAI's GPT-6 models refuse a temperature
-            body.pop("temperature")
-        if "generativelanguage.googleapis.com" in url:
-            body["messages"] = _gemini_signed(messages)
-            body.pop("temperature", None)  # newer Gemini models want their own default
-        else:
-            body["messages"] = _plain(messages)
-    content, calls, t = "", {}, time.time()
-    try:
-        with _stream(
-            url, body, headers
-        ) as r:  # read timeout 20 s: a stalled model hands over
-            r.raise_for_status()
-            for line in r.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                chunk = json.loads(data)
-                if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
-                    continue
-                if not _BRAIN.get("t") or _BRAIN["t"] != t:  # first chunk
-                    _BRAIN.update(
-                        t=t,
-                        model=chunk.get("model", ""),
-                        ms=int((time.time() - t) * 1000),
-                    )
-                    from edith.server import self_report
-
-                    self_report.note("first_word_ms", _BRAIN["ms"])
-                choice = (chunk.get("choices") or [{}])[0]
-                delta = choice.get("delta") or choice.get("message") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield delta["content"]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(
-                        tc.get("index", len(calls)),
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    fn = tc.get("function") or {}
-                    slot["id"] = tc.get("id") or slot["id"]
-                    slot["function"]["name"] = (
-                        slot["function"]["name"] or fn.get("name") or ""
-                    )
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
-                    if tc.get(
-                        "extra_content"
-                    ):  # Gemini's thought_signature: send back as is
-                        slot["extra_content"] = tc["extra_content"]
-    except Exception as exc:
-        if content or calls:
-            raise
-        if model != CLOUD_MODEL:
-            logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
-            return (
-                yield from _chat_stream(
-                    messages, own_browser, CLOUD_MODEL, effort, provider
-                )
-            )
-        fb = None if provider else _fallback_provider()
-        if fb:
-            logger.warning("Cloud brain stream failed (%s); trying %s", exc, fb)
-            from edith.server import self_report
-
-            self_report.note("fallbacks")
-            return (
-                yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort, fb)
-            )
-        logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+    message (content + tool_calls). Automatically routes by task & intensity
+    across configured providers (OpenRouter strictly free-only) with per-model
+    cooldowns, then falls back to the local model."""
+    profile = task_profile or classify_task(_last_user_text(messages))
+    eff = effort if effort is not None else profile.effort
+    candidates = _candidate_providers(
+        provider,
+        model if model != BRAIN_MODEL else None,
+        task_profile=profile,
+    )
+    last_exc: Exception | None = None
+    for idx, (prov, cand_model) in enumerate(candidates):
+        url, headers, model_id = _endpoint(cand_model, prov or None)
+        req_headers = (
+            {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
         )
+        max_tok = max(2000 if eff else 700, profile.max_tokens)
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "max_tokens": max_tok,  # thinking counts toward the limit
+            "reasoning_effort": eff or os.environ.get("EDITH_BRAIN_EFFORT", "none"),
+            "temperature": float(
+                os.environ.get("EDITH_BRAIN_TEMP", "0.2")
+            ),  # steady tool picks
+            "stream": True,
+            "tools": _tools(own_browser),
+        }
+        if headers:
+            _apply_provider_quirks(body, prov, url, messages, effort=eff)
+        content, calls, t = "", {}, time.time()
         try:
-            msg = _local(messages)
-        except Exception as exc2:
-            logger.warning("Local model unavailable too (%s)", exc2)
-            from edith.server import self_report
+            with _stream(url, body, req_headers) as r:
+                r.raise_for_status()
+                first_chunk = True
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
+                        continue
+                    if first_chunk:
+                        first_chunk = False
+                        ms = int((time.time() - t) * 1000)
+                        used_model = chunk.get("model", "") or model_id
+                        _BRAIN.update(t=t, model=used_model, ms=ms)
+                        if prov:
+                            _note_brain_ok(prov, used_model, ms, profile=profile)
+                        from edith.server import self_report
 
-            self_report.note("no_brain")
-            msg = {"role": "assistant", "content": _NO_BRAIN}
-        if msg.get("content"):
-            yield msg["content"]
-        return msg
-    return {
-        "role": "assistant",
-        "content": content,
-        "tool_calls": [calls[k] for k in sorted(calls)] or None,
-    }
+                        self_report.note("first_word_ms", ms)
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or choice.get("message") or {}
+                    if delta.get("content"):
+                        content += delta["content"]
+                        yield delta["content"]
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(
+                            tc.get("index", len(calls)),
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        fn = tc.get("function") or {}
+                        slot["id"] = tc.get("id") or slot["id"]
+                        slot["function"]["name"] = (
+                            slot["function"]["name"] or fn.get("name") or ""
+                        )
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
+                        if tc.get(
+                            "extra_content"
+                        ):  # Gemini's thought_signature: send back as is
+                            slot["extra_content"] = tc["extra_content"]
+            return {
+                "role": "assistant",
+                "content": content,
+                "tool_calls": [calls[k] for k in sorted(calls)] or None,
+            }
+        except Exception as exc:
+            if content or calls:
+                raise
+            last_exc = exc
+            if prov:
+                _note_brain_err(prov, model_id, exc)
+            has_next = idx < len(candidates) - 1
+            logger.warning(
+                "Cloud brain stream %s (%s) [%s/%s] failed (%s)%s",
+                prov or "omniroute",
+                model_id,
+                profile.task,
+                profile.intensity,
+                exc,
+                "; switching to next candidate" if has_next else "",
+            )
+            if has_next:
+                from edith.server import self_report
+
+                self_report.note("fallbacks")
+                continue
+    logger.warning(
+        "Cloud brain stream failed (%s); using local %s without tools",
+        last_exc,
+        LOCAL_MODEL,
+    )
+    try:
+        msg = _local(messages)
+    except Exception as exc2:
+        logger.warning("Local model unavailable too (%s)", exc2)
+        from edith.server import self_report
+
+        self_report.note("no_brain")
+        msg = {"role": "assistant", "content": _NO_BRAIN}
+    if msg.get("content"):
+        yield msg["content"]
+    return msg
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
@@ -1933,6 +2971,13 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     if (known := self_report.instant(last)) is not None:
         yield known  # what changed in EDITH / how it is running: from the log and measurements
         return
+    if (cleared := _maybe_clear_chat(conv, last)) is not None:
+        yield {"type": "clear_chat"}
+        yield cleared
+        return
+    if (switched := _maybe_brain_cmd(last)) is not None:
+        yield switched
+        return
     from edith.neural_learner import session as learning
 
     if desktop_control_enabled() and not learning.active():
@@ -2089,6 +3134,9 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     # with none, the model took #1 (the site logo) on Amazon 5/5; "low" on the first
     # round only fixed that (4/5) without slowing the clicks that follow.
     page_task = bool(live) and "page open in the user's" in live
+    last_profile = classify_task(
+        last, page_task=page_task, focused=bool(focused), rounds=0
+    )
     from edith.server import kill_switch
 
     for _ in range(
@@ -2097,8 +3145,15 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         if why := kill_switch.killed(conv):
             yield (" " if shown else "") + why
             return
+        profile = classify_task(
+            last, page_task=page_task, focused=bool(focused), rounds=rounds
+        )
+        last_profile = profile
         gen = _chat_stream(
-            convo, own_browser, effort="low" if page_task and rounds == 0 else None
+            convo,
+            own_browser,
+            effort="low" if page_task and rounds == 0 else profile.effort,
+            task_profile=profile,
         )
         buf, live, muted = "", False, False
         while True:
@@ -2280,7 +3335,7 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
-    msg = _chat(convo, tools=False)
+    msg = _chat(convo, tools=False, task_profile=last_profile)
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
@@ -2879,6 +3934,144 @@ def edith_phone_unpair(request: Request) -> dict[str, bool]:
     return {"paired": False}
 
 
+_CLEAR_CHAT_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
+    r"(?:(?:clear|wipe|erase|delete|reset)\s+(?:the\s+|my\s+|this\s+)?(?:chat|transcript|history|conversation|memory log)"
+    r"|(?:start\s+(?:a\s+)?)?(?:new|fresh)\s+(?:chat|conversation)"
+    r"|fresh\s+start|start\s+over"
+    r"|forget\s+(?:this|our|the)\s+(?:chat|conversation))(?:\s+please)?[.!?]*$",
+    re.I,
+)
+_BRAIN_STATUS_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
+    r"(?:which|what)\s+(?:ai\s+)?(?:model|brain|provider|api)\s+(?:are\s+you\s+using|is\s+active|is\s+on|are\s+you\s+on)"
+    r"|(?:brain|model|api)\s+status"
+    r"|(?:list|show)\s+(?:the\s+|my\s+|available\s+)?(?:models|providers|apis|free\s+apis)[.!?]*$",
+    re.I,
+)
+_BRAIN_AUTO_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
+    r"(?:use|switch\s+to|enable|turn\s+on|set)\s+(?:auto|automatic)(?:\s+(?:mode|model|brain|switch|switching|routing))?(?:\s+please)?[.!?]*$",
+    re.I,
+)
+_BRAIN_MODEL_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
+    r"(?:switch|change|set)\s+(?:the\s+)?(?:model|brain)(?:\s+to)?\s+([a-z0-9._:/-]+)"
+    r"|(?:use)\s+model\s+([a-z0-9._:/-]+)[.!?]*$",
+    re.I,
+)
+_BRAIN_PROVIDER_RE = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
+    r"(?:switch|change|set|use)\s+(?:the\s+)?(?:(?:model|brain|provider|api)\s+)?(?:to\s+)?"
+    r"(nvidia|nim|gemini|google|groq|cerebras|openrouter|mistral|sambanova|cohere|huggingface|hf|together|deepseek|glm|openai|claude)"
+    r"(?:\s+mode|\s+model|\s+brain|\s+api)?(?:\s+please)?[.!?]*$",
+    re.I,
+)
+_PROVIDER_ALIASES = {
+    "nim": "nvidia",
+    "google": "gemini",
+    "hf": "huggingface",
+}
+
+
+def _clear_history(keep_last: int = 0, backup: bool = True) -> dict[str, int]:
+    """Clear or trim edith_history.jsonl (backing it up once when clearing)."""
+    path = _history_file()
+    if not path.exists():
+        if keep_last <= 0:
+            _DRAFTS.clear()
+            _FINAL.clear()
+        return {"cleared": 0, "remaining": 0}
+    lines = [x for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    total = len(lines)
+    if backup and total > 0:
+        bak = path.with_suffix(".bak.jsonl")
+        bak.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    kept = lines[-keep_last:] if keep_last > 0 else []
+    if kept:
+        path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    else:
+        path.write_text("", encoding="utf-8")
+        _DRAFTS.clear()
+        _FINAL.clear()
+    return {"cleared": max(0, total - len(kept)), "remaining": len(kept)}
+
+
+def _maybe_clear_chat(conv: str, said: str) -> str | None:
+    if not _CLEAR_CHAT_RE.fullmatch((said or "").strip()):
+        return None
+    res = _clear_history(keep_last=0, backup=True)
+    _DRAFTS.pop(conv, None)
+    _FINAL.pop(conv, None)
+    if res["cleared"]:
+        return f"Chat cleared ({res['cleared']} messages archived). Fresh start, sir."
+    return "Chat cleared. Fresh start, sir."
+
+
+def _maybe_brain_cmd(said: str) -> str | None:
+    text = (said or "").strip()
+    if not text:
+        return None
+    if _BRAIN_STATUS_RE.fullmatch(text):
+        st = brain_status()
+        active = st["active"]
+        ready = [p["id"] for p in st["providers"] if p["configured"] and not p["cooldown_s"]]
+        mode = "auto-switching by task & intensity" if st["mode"] == "auto" else f"pinned to {st['provider']}"
+        ms_note = f" ({active['ms']} ms)" if active.get("ms") else ""
+        route_note = (
+            f" for {active['task']} ({active['intensity']})"
+            if active.get("task") and active.get("intensity")
+            else ""
+        )
+        return (
+            f"I'm in {mode} mode. Last model: {active.get('provider') or 'none'} "
+            f"{active.get('model') or ''}{route_note}{ms_note}. "
+            f"Ready free APIs: {', '.join(ready) if ready else 'none'}."
+        ).replace("  ", " ")
+    if _BRAIN_AUTO_RE.fullmatch(text):
+        _save_brain_prefs(mode="auto", provider="", model="")
+        ready = _configured_providers()
+        return f"Switched to automatic mode across {len(ready)} configured provider(s): {', '.join(ready) or 'none'}."
+    if m := _BRAIN_PROVIDER_RE.fullmatch(text):
+        prov = _PROVIDER_ALIASES.get(m.group(1).lower(), m.group(1).lower())
+        if not _provider_key(prov):
+            key_name = PROVIDERS[prov][1]
+            url = PROVIDER_META.get(prov, {}).get("signup", "")
+            return f"No API key set for {PROVIDER_META.get(prov, {}).get('label', prov)} yet. Add {key_name} in Settings ({url})."
+        model = _default_model_for(prov)
+        _save_brain_prefs(mode="manual", provider=prov, model=model)
+        return f"Switched to {PROVIDER_META.get(prov, {}).get('label', prov)} using {model}. Say 'use auto mode' anytime to switch back."
+    if m := _BRAIN_MODEL_RE.fullmatch(text):
+        model_id = (m.group(1) or m.group(2) or "").strip()
+        if not model_id:
+            return None
+        # Infer provider from model name when possible.
+        prov = _load_brain_prefs()["provider"] or (_configured_providers() or [""])[0]
+        low = model_id.lower()
+        for pid, meta in PROVIDER_META.items():
+            if any(x.lower() == low for x in meta.get("models", [])) and _provider_key(pid):
+                prov = pid
+                break
+        else:
+            if low.startswith("gemini-") and _provider_key("gemini"):
+                prov = "gemini"
+            elif low.startswith("nvidia/") and _provider_key("nvidia"):
+                prov = "nvidia"
+            elif ":free" in low and _provider_key("openrouter"):
+                prov = "openrouter"
+            elif low.startswith("mistral") and _provider_key("mistral"):
+                prov = "mistral"
+            elif low.startswith("command-") and _provider_key("cohere"):
+                prov = "cohere"
+            elif low.startswith("deepseek-") and _provider_key("deepseek"):
+                prov = "deepseek"
+        if not prov or not _provider_key(prov):
+            return f"I couldn't find a configured provider for {model_id}. Add its API key in Settings first."
+        _save_brain_prefs(mode="manual", provider=prov, model=model_id)
+        return f"Switched to {prov} model {model_id}."
+    return None
+
+
 def _history_file():  # noqa: ANN202
     from edith.core.paths import get_config_dir
 
@@ -2891,7 +4084,14 @@ def _history_tail(limit: int) -> list[dict[str, Any]]:
         return []
     # ponytail: reads the whole file; fine for years of chat at a few KB/day.
     lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
-    return [json.loads(x) for x in lines if x.strip()]
+    out = []
+    for x in lines:
+        if x.strip():
+            try:
+                out.append(json.loads(x))
+            except json.JSONDecodeError:
+                continue
+    return out
 
 
 @edith_router.get("/v1/edith/history")
@@ -2899,6 +4099,82 @@ def edith_history(request: Request, limit: int = 60) -> dict[str, Any]:
     """The chat both the PC and the phone see (newest last)."""
     _check(request)
     return {"entries": _history_tail(max(1, min(limit, 500)))}
+
+
+@edith_router.delete("/v1/edith/history")
+def edith_history_clear(
+    request: Request, keep_last: int = 0, backup: bool = True
+) -> dict[str, int]:
+    """Clear (keep_last=0) or trim an overloaded chat transcript."""
+    _check(request)
+    return _clear_history(keep_last=max(0, min(keep_last, 500)), backup=backup)
+
+
+@edith_router.get("/v1/edith/brain")
+def edith_brain_get(request: Request) -> dict[str, Any]:
+    """Current brain mode, active model, and all free/paid providers (no keys)."""
+    _check(request)
+    return brain_status()
+
+
+@edith_router.post("/v1/edith/brain")
+def edith_brain_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Switch between auto mode and a manual provider/model, or reset cooldowns."""
+    _check(request, json_body=True)
+    if body.get("reset_health"):
+        _BRAIN_HEALTH.clear()
+        _MODEL_HEALTH.clear()
+    mode = body.get("mode")
+    provider = body.get("provider")
+    model = body.get("model")
+    if mode == "manual":
+        prov = str(provider or "").strip().lower()
+        if prov not in PROVIDERS:
+            raise HTTPException(status_code=400, detail="Unknown provider")
+        if not _provider_key(prov):
+            raise HTTPException(
+                status_code=400,
+                detail=f"No API key configured for {prov} ({PROVIDERS[prov][1]})",
+            )
+        mod = str(model or "").strip() or _default_model_for(prov)
+        _save_brain_prefs(mode="manual", provider=prov, model=mod)
+    elif mode == "auto":
+        _save_brain_prefs(mode="auto", provider="", model="")
+    elif model is not None or provider is not None:
+        _save_brain_prefs(
+            provider=str(provider) if provider is not None else None,
+            model=str(model) if model is not None else None,
+        )
+    return brain_status()
+
+
+@edith_router.post("/v1/edith/brain/keys")
+def edith_brain_key_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Add, update, or remove a provider API key in ~/.edith/cloud-keys.env (local only)."""
+    _check(request, json_body=True)
+    _local_only(request)
+    provider = str(body.get("provider") or "").strip().lower()
+    if provider not in PROVIDERS:
+        raise HTTPException(status_code=400, detail="Unknown provider")
+    key_name = PROVIDERS[provider][1]
+    value = str(body.get("key") or "")
+    try:
+        _update_cloud_key(key_name, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if provider in _BRAIN_HEALTH:
+        _BRAIN_HEALTH.pop(provider, None)
+    for k in [k for k in _MODEL_HEALTH if k[0] == provider]:
+        _MODEL_HEALTH.pop(k, None)
+    return brain_status()
+
+
+@edith_router.post("/v1/edith/brain/probe")
+def edith_brain_probe(request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Test one or all configured providers and update measured latency/health."""
+    _check(request)
+    target = str((body or {}).get("provider") or "")
+    return probe_providers(target)
 
 
 @edith_router.post("/v1/edith/history")

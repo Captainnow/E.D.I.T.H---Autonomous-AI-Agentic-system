@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, RefreshCw, Send, Settings2, Square, Trash2, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
+import { checkLink, clearHistory, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
+import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainStatus } from '../lib/brain';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
@@ -101,7 +102,7 @@ const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'edith.freshFrom'; // history before this (unix s) isn't sent to the model
-const NEW_CHAT = /^\W*(edith\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(edith\W+)?forget (this|our) (conversation|chat)\W*$/i;
+const NEW_CHAT = /^\W*(?:(?:hey|hi|ok|okay)\s+)?(?:edith\W+)?(?:please\s+)?(?:(?:clear|wipe|erase|delete|reset)\s+(?:the\s+|my\s+|this\s+)?(?:chat|transcript|history|conversation)|(?:start\s+(?:a\s+)?)?(?:new|fresh)\s+(?:conversation|chat)|fresh\s+start|start\s+over|forget\s+(?:this|our|the)\s+(?:conversation|chat))(?:\s+please)?\W*$/i;
 // Saying just one of these while EDITH talks stops it, with no reply.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
 // Voice is only for EDITH when it starts with her name: "Edith, ..." / "Hey Edith, ...".
@@ -287,6 +288,22 @@ export function EdithPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [brain, setBrain] = useState<BrainStatus | null>(null);
+  const [brainBusy, setBrainBusy] = useState(false);
+  const [brainMsg, setBrainMsg] = useState('');
+  const [showKeys, setShowKeys] = useState(false);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [manualModel, setManualModel] = useState('');
+  const refreshBrain = useCallback(async () => {
+    const st = await fetchBrainStatus();
+    if (st) {
+      setBrain(st);
+      if (st.model) setManualModel(st.model);
+    }
+  }, []);
+  useEffect(() => {
+    if (showSettings && isSynced()) void refreshBrain();
+  }, [showSettings, refreshBrain]);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() =>
     // The tour is about the PC (and records your voice in the browser): not on the phone.
@@ -972,6 +989,20 @@ export function EdithPage() {
   }, []);
 
   // ------------------------------------------------------------- conversation
+  const doClearChat = useCallback(async (keepLast = 0) => {
+    const res = await clearHistory(keepLast);
+    if (keepLast > 0) {
+      const kept = await fetchHistory(keepLast);
+      setLog(kept.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined })));
+      historyRef.current = kept.slice(-HISTORY_LIMIT).map((e) => ({ role: e.role === 'edith' ? 'assistant' : 'user', content: e.text }));
+      setLog((l) => [...l, { role: 'system', text: `Trimmed ${res?.cleared ?? 0} older messages (kept ${kept.length}).` }]);
+    } else {
+      historyRef.current = [];
+      replyRef.current = '';
+      localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
+      setLog([{ role: 'system', text: res?.cleared ? `Cleared ${res.cleared} messages (backup saved). Fresh start.` : 'Chat cleared. Fresh start.' }]);
+    }
+  }, []);
   const respond = useCallback(
     async (text: string) => {
       const runId = ++runIdRef.current;
@@ -987,10 +1018,7 @@ export function EdithPage() {
       if (LEARN_VOICE.test(text)) setTour(VOICE);
 
       if (NEW_CHAT.test(text)) {
-        historyRef.current = [];
-        replyRef.current = '';
-        localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
-        say({ role: 'edith', text: 'Fresh start.' });
+        await doClearChat(0);
         abortRef.current = null;
         return resume();
       }
@@ -1109,6 +1137,12 @@ export function EdithPage() {
               if (ev.phase === 'start' && visionRef.current && /^(browser_|desktop_|open_app|open_website)/.test(ev.name))
                 visionMini.current?.();
             }
+            else if (ev.type === 'clear_chat') {
+              historyRef.current = [];
+              replyRef.current = '';
+              localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
+              setLog((l) => l.slice(-1));
+            }
             else if (ev.type === 'error') orbBeat('errorAt');
           };
           for (;;) {
@@ -1167,7 +1201,7 @@ export function EdithPage() {
       }
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [doClearChat, go, orbBeat, playBrowser, playKokoro, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1763,15 +1797,39 @@ export function EdithPage() {
 
       <main className="jv-stage">
         <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
-          <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Transcript</h2>
-            {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
-            <ChevronDown className="jv-chev" size={16} aria-hidden />
-          </button>
+          <div className="jv-log-head">
+            <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
+              <h2>Transcript</h2>
+              {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
+              <ChevronDown className="jv-chev" size={16} aria-hidden />
+            </button>
+            {!folded.log && log.some((l) => l.role !== 'system') && (
+              <div className="jv-log-acts">
+                {log.filter((l) => l.role !== 'system').length > 12 && (
+                  <button
+                    className="jv-mini-btn"
+                    title="Keep only the last 10 messages"
+                    onClick={() => void doClearChat(10)}
+                  >
+                    Trim
+                  </button>
+                )}
+                <button
+                  className="jv-mini-btn"
+                  title="Clear chat and archive transcript"
+                  aria-label="Clear chat"
+                  onClick={() => void doClearChat(0)}
+                >
+                  <Trash2 size={12} aria-hidden />
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
           <div className="jv-body" inert={folded.log}>
           <div ref={logRef} className="jv-log-body" aria-live="polite">
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
-            {log.map((l, i) => (l.role !== 'system' || l.text.endsWith('(not your voice).')) && (
+            {log.map((l, i) => (l.role !== 'system' || l.text.endsWith('(not your voice).') || l.text.startsWith('Cleared ') || l.text.startsWith('Chat cleared') || l.text.startsWith('Trimmed ')) && (
               <p key={i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'edith' ? 'EDITH' : 'System'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
@@ -2243,10 +2301,182 @@ export function EdithPage() {
             <label>
               Brain
               <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                <option value="edith-free">Cloud first (fast, free, auto-fallback)</option>
+                <option value="edith-free">Cloud first (fast, free, auto-switch)</option>
                 <option value="qwen3.5:2b">Local only (private, slower)</option>
               </select>
             </label>
+
+            {isSynced() && settings.model !== LOCAL_MODEL && brain && (
+              <fieldset className="jv-brain-box">
+                <legend>Cloud Models &amp; Free APIs ({brain.configured_count} ready)</legend>
+                <label>
+                  Routing mode
+                  <select
+                    value={brain.mode}
+                    disabled={brainBusy}
+                    onChange={async (e) => {
+                      const mode = e.target.value as 'auto' | 'manual';
+                      setBrainBusy(true);
+                      setBrainMsg('');
+                      const fallbackProv = brain.provider || brain.providers.find((p) => p.configured)?.id || 'gemini';
+                      const fallbackMod = brain.providers.find((p) => p.id === fallbackProv)?.active_model || '';
+                      const st = await setBrainConfig(
+                        mode === 'auto'
+                          ? { mode: 'auto' }
+                          : { mode: 'manual', provider: fallbackProv, model: manualModel || fallbackMod },
+                      );
+                      if (st) {
+                        setBrain(st);
+                        setManualModel(st.model || fallbackMod);
+                        setBrainMsg(mode === 'auto' ? 'Auto-switching by task & intensity across free APIs.' : `Pinned to ${fallbackProv}.`);
+                      }
+                      setBrainBusy(false);
+                    }}
+                  >
+                    <option value="auto">Auto (by task &amp; intensity across free APIs)</option>
+                    <option value="manual">Manual (pin provider &amp; model)</option>
+                  </select>
+                </label>
+
+                {brain.mode === 'manual' && (
+                  <>
+                    <label>
+                      Provider
+                      <select
+                        value={brain.provider}
+                        disabled={brainBusy}
+                        onChange={async (e) => {
+                          const prov = e.target.value;
+                          const info = brain.providers.find((p) => p.id === prov);
+                          const mod = info?.default_model || '';
+                          setManualModel(mod);
+                          setBrainBusy(true);
+                          const st = await setBrainConfig({ mode: 'manual', provider: prov, model: mod });
+                          if (st) setBrain(st);
+                          setBrainBusy(false);
+                        }}
+                      >
+                        {brain.providers
+                          .filter((p) => p.configured)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label}{p.ms ? ` (${p.ms} ms)` : ''}{p.cooldown_s > 0 ? ` — cooldown ${p.cooldown_s}s` : ''}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label>
+                      Model
+                      <input
+                        list="edith-model-choices"
+                        value={manualModel}
+                        onChange={(e) => setManualModel(e.target.value)}
+                        onBlur={async () => {
+                          if (!manualModel.trim() || !brain.provider) return;
+                          const st = await setBrainConfig({ mode: 'manual', provider: brain.provider, model: manualModel.trim() });
+                          if (st) setBrain(st);
+                        }}
+                        placeholder="model id"
+                        spellCheck={false}
+                      />
+                      <datalist id="edith-model-choices">
+                        {(brain.providers.find((p) => p.id === brain.provider)?.models ?? []).map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    </label>
+                  </>
+                )}
+
+                <p className="jv-hint">
+                  Active: <code>{brain.active.provider || '—'}</code> / <code>{brain.active.model || '—'}</code>
+                  {brain.active.ms ? ` (${brain.active.ms} ms)` : ''}
+                  {brain.active.task && brain.active.intensity
+                    ? ` · ${brain.active.task} (${brain.active.intensity})`
+                    : ''}
+                  {brain.openrouter_free_only ? ' · OpenRouter: free only' : ''}
+                  <br />
+                  Voice: say <em>“switch to openrouter”</em>, <em>“use nvidia”</em>, <em>“use auto mode”</em>, or <em>“clear chat”</em>.
+                </p>
+
+                <div className="jv-row-btns">
+                  <button
+                    className="jv-reset"
+                    disabled={brainBusy || brain.configured_count === 0}
+                    onClick={async () => {
+                      setBrainBusy(true);
+                      setBrainMsg('Testing configured APIs...');
+                      const st = await probeBrainProviders();
+                      if (st) {
+                        setBrain(st);
+                        const okCount = (st.results ?? []).filter((r) => r.ok).length;
+                        setBrainMsg(`${okCount}/${(st.results ?? []).length} APIs responded.`);
+                      } else {
+                        setBrainMsg('Probe failed.');
+                      }
+                      setBrainBusy(false);
+                    }}
+                  >
+                    <RefreshCw size={14} aria-hidden /> Test all keys
+                  </button>
+                  <button className="jv-reset" onClick={() => setShowKeys((v) => !v)}>
+                    {showKeys ? 'Hide API keys' : 'Manage API keys'}
+                  </button>
+                </div>
+
+                {brainMsg && <p className="jv-hint">{brainMsg}</p>}
+
+                {showKeys && (
+                  <div className="jv-keys-list">
+                    {brain.providers.map((p) => (
+                      <div key={p.id} className="jv-key-row">
+                        <div className="jv-key-top">
+                          <span>
+                            <i className={`jv-kdot ${p.configured ? (p.cooldown_s > 0 || p.ok === false ? 'bad' : 'ok') : ''}`} />
+                            <b>{p.label}</b> {p.free && <em>free</em>}
+                            {p.ms > 0 && <small>{p.ms} ms</small>}
+                          </span>
+                          {p.signup && (
+                            <a href={p.signup} target="_blank" rel="noreferrer">
+                              Get key
+                            </a>
+                          )}
+                        </div>
+                        <div className="jv-key-in">
+                          <input
+                            type="password"
+                            value={keyDrafts[p.id] ?? ''}
+                            onChange={(e) => setKeyDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
+                            placeholder={p.configured ? `${p.key_name} saved (paste to replace)` : p.key_name}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <button
+                            className="jv-mini-btn"
+                            disabled={brainBusy || !(keyDrafts[p.id] ?? '').trim()}
+                            onClick={async () => {
+                              setBrainBusy(true);
+                              const res = await saveBrainKey(p.id, (keyDrafts[p.id] ?? '').trim());
+                              if (res.ok && res.status) {
+                                setBrain(res.status);
+                                setKeyDrafts((d) => ({ ...d, [p.id]: '' }));
+                                setBrainMsg(`Saved ${p.label} key.`);
+                              } else {
+                                setBrainMsg(res.error || 'Could not save key.');
+                              }
+                              setBrainBusy(false);
+                            }}
+                          >
+                            Save
+                          </button>
+                        </div>
+                        {p.last_error && <small className="jv-key-err">{p.last_error}</small>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </fieldset>
+            )}
 
             <label>
               Speech recognition
@@ -2492,6 +2722,9 @@ export function EdithPage() {
                 </>
               )}
             </fieldset>
+            <button className="jv-reset" onClick={() => (void doClearChat(0), setShowSettings(false))}>
+              Clear chat &amp; archive transcript
+            </button>
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
               Replay the setup tour
             </button>
@@ -2611,6 +2844,31 @@ const CSS = `
 .jv-log{position:absolute;top:8px;left:24px;width:min(340px,27vw);max-height:calc(100% - 16px)}
 .jv-right{position:absolute;top:8px;right:24px;bottom:8px;width:min(320px,26vw);display:flex;flex-direction:column;gap:12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:8px;mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
 .jv-right>.jv-panel{flex:none}
+.jv-log-head{display:flex;align-items:center;gap:8px}
+.jv-log-head .jv-fold{flex:1;min-width:0}
+.jv-log-acts{display:flex;gap:5px;flex:none}
+.jv-mini-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--muted);font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
+.jv-mini-btn:hover:not(:disabled){color:var(--text);border-color:var(--acc)}
+.jv-mini-btn:disabled{opacity:.4;cursor:default}
+.jv-brain-box{gap:10px!important;padding:12px!important;border:1px solid var(--line)!important;border-radius:10px;background:rgba(255,255,255,.02)}
+.jv-brain-box legend{padding:0 4px;font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}
+.jv-row-btns{display:flex;gap:8px}
+.jv-row-btns .jv-reset{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;font-size:12px}
+.jv-keys-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
+.jv-key-row{display:flex;flex-direction:column;gap:5px;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:12px}
+.jv-key-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.jv-key-top span{display:flex;align-items:center;gap:6px}
+.jv-key-top b{color:var(--text);font-weight:600}
+.jv-key-top em{font-style:normal;font-size:10px;padding:1px 5px;border:1px solid var(--acc);border-radius:4px;color:var(--acc);text-transform:uppercase}
+.jv-key-top small{color:var(--muted)}
+.jv-key-top a{color:var(--acc);font-size:11px;text-decoration:none}
+.jv-key-top a:hover{text-decoration:underline}
+.jv-kdot{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
+.jv-kdot.ok{background:#3dffa8;box-shadow:0 0 6px #3dffa8}
+.jv-kdot.bad{background:#ff6b6b;box-shadow:0 0 6px #ff6b6b}
+.jv-key-in{display:flex;gap:6px}
+.jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:#0a1a22;color:var(--text);font-size:12px}
+.jv-key-err{color:#ff8f8f;font-size:11px;overflow-wrap:anywhere}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}

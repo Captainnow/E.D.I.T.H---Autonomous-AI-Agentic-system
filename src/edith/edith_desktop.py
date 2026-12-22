@@ -115,6 +115,14 @@ def load_env() -> None:
         "UV_NO_SYNC": "1",
     }.items():
         os.environ.setdefault(k, v)
+    # Never route local loopback (127.0.0.1 / localhost) through an HTTP proxy.
+    for np_key in ("NO_PROXY", "no_proxy"):
+        cur = os.environ.get(np_key, "")
+        parts = [p.strip() for p in cur.split(",") if p.strip()]
+        for local in ("127.0.0.1", "localhost", "::1"):
+            if local not in parts:
+                parts.append(local)
+        os.environ[np_key] = ",".join(parts)
     os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
     try:
         for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
@@ -128,14 +136,14 @@ def load_env() -> None:
 
 
 def _port_open(port: int) -> bool:
-    # "localhost" resolves to both ::1 and 127.0.0.1, so this sees a server
-    # bound to either family. Vite (the HUD) binds IPv6 localhost only, so a
-    # 127.0.0.1-only check would wrongly report it down and open a dead URL.
-    try:
-        socket.create_connection(("localhost", port), 0.5).close()
-        return True
-    except OSError:
-        return False
+    # Check both 127.0.0.1 and localhost (IPv4 and IPv6) quickly.
+    for host in ("127.0.0.1", "localhost"):
+        try:
+            socket.create_connection((host, port), 0.5).close()
+            return True
+        except OSError:
+            continue
+    return False
 
 
 _CHILDREN: list[subprocess.Popen] = []
@@ -143,22 +151,28 @@ _CHILDREN: list[subprocess.Popen] = []
 
 def _is_edith(port: int) -> bool:
     try:
-        return (
-            "available"
-            in httpx.get(f"http://127.0.0.1:{port}/v1/speech/health", timeout=2).json()
-        )
+        with httpx.Client(trust_env=False, timeout=2) as c:
+            return (
+                "available" in c.get(f"http://127.0.0.1:{port}/v1/speech/health").json()
+            )
     except (httpx.HTTPError, ValueError, TypeError):
         return False
 
 
+def _hud_host(port: int) -> str | None:
+    """Return the responsive loopback host ('127.0.0.1' or 'localhost') for EDITH's HUD."""
+    with httpx.Client(trust_env=False, timeout=2) as c:
+        for host in ("127.0.0.1", "localhost"):
+            try:
+                if "<title>EDITH</title>" in c.get(f"http://{host}:{port}/").text:
+                    return host
+            except httpx.HTTPError:
+                continue
+    return None
+
+
 def _is_hud(port: int) -> bool:
-    try:
-        return (
-            "<title>EDITH</title>"
-            in httpx.get(f"http://localhost:{port}/", timeout=2).text
-        )
-    except httpx.HTTPError:
-        return False
+    return _hud_host(port) is not None
 
 
 def _pick_port(first: int, ours, env: str) -> int:
@@ -1144,22 +1158,38 @@ def open_hud() -> None:
         return
 
     def go():
-        # Wait for EDITH's own HUD. Another app (e.g. a different vite site) may hold
-        # the default port, so check the page itself, not just that the port is open.
+        # Wait for EDITH's own HUD. Check 127.0.0.1 first so Windows doesn't stall
+        # on IPv6 ::1 when Vite binds strictly to 127.0.0.1.
         url = HUD
         for _ in range(120):
             env = os.environ.get("EDITH_HUD_PORT", "")
             ports = [int(env)] if env.isdigit() else range(5173, 5183)
-            port = next((p for p in ports if _is_hud(p)), None)
-            if port:
-                url = (
-                    f"http://localhost:{port}/edith?app=1"  # app=1: the page can float
-                )
+            found = next(
+                (
+                    (p, h)
+                    for p in ports
+                    if _port_open(p) and (h := _hud_host(p)) is not None
+                ),
+                None,
+            )
+            if found:
+                port, host = found
+                url = f"http://{host}:{port}/edith?app=1"  # app=1: the page can float
                 break
             time.sleep(1)
+        log.info("Opening EDITH HUD window at %s (edge=%s)", url, bool(EDGE))
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
+            profile = HOME_DIR / "hud-profile"
+            profile.mkdir(parents=True, exist_ok=True)
             subprocess.Popen(
-                [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
+                [
+                    str(EDGE),
+                    f"--user-data-dir={profile}",
+                    f"--app={url}",
+                    "--window-size=1280,820",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                ],  # nosemgrep
                 creationflags=NOWIN,
             )
         else:
