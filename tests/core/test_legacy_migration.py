@@ -68,11 +68,11 @@ def test_edith_home_env_wins(tmp_path, monkeypatch):
 
 
 def test_default_home_is_dot_edith(tmp_path, monkeypatch):
+    _old_home(tmp_path)
     for var in ("EDITH_HOME", "OPENJARVIS_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(lm, "_done", False)
-    _old_home(tmp_path)
     home = paths.get_config_dir()
     assert home == (tmp_path / ".edith").resolve()
     assert (home / "edith.db").exists()

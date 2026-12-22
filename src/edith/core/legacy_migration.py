@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ _SKIP_SUFFIXES = (".lock", ".log")
 _ENV_KEY = re.compile(r"^(\s*(?:export\s+)?)ULTRON_", re.M)
 
 _done = False
+_lock = threading.Lock()
 
 
 def _new_name(name: str) -> str:
@@ -108,13 +110,16 @@ def migrate(home: Path, user_home: Path | None = None) -> Path | None:
     return None
 
 
-def migrate_once(home: Path) -> None:
+def migrate_once(home: Path, user_home: Path | None = None) -> None:
     """Run :func:`migrate` at most once per process; never raises."""
     global _done
     if _done:
         return
-    _done = True
-    try:
-        migrate(home)
-    except Exception:  # EDITH must still start with a fresh home
-        logger.exception("Moving the previous install's data failed")
+    with _lock:
+        if _done:
+            return
+        _done = True
+        try:
+            migrate(home, user_home=user_home)
+        except Exception:  # EDITH must still start with a fresh home
+            logger.exception("Moving the previous install's data failed")

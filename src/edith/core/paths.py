@@ -96,13 +96,14 @@ def get_config_dir() -> Path:
         resolved = (Path(xdg_data).expanduser() / _XDG_SUBDIR_NAME).resolve()
         return _reject_source_tree(resolved)
 
-    home = (Path.home() / _DEFAULT_DIR_NAME).resolve()
+    user_home = Path.home()
+    home = (user_home / _DEFAULT_DIR_NAME).resolve()
     if not home.exists():
         # First start of EDITH: bring over settings, keys, history and the
         # voiceprint from the previous install (copied; originals are kept).
         from edith.core.legacy_migration import migrate_once
 
-        migrate_once(home)
+        migrate_once(home, user_home=user_home)
     return home
 
 
