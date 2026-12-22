@@ -148,7 +148,9 @@ def test_chat_sends_openrouter_headers_and_records_route(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(b, "_HTTP", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(
+        b, "_HTTP", httpx.Client(transport=httpx.MockTransport(handler))
+    )
     msg = b._chat([{"role": "user", "content": "fix this python bug"}], tools=False)
     assert msg["content"] == "fixed"
     assert seen

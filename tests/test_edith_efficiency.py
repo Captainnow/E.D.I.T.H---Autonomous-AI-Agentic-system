@@ -41,7 +41,10 @@ CALL = _sse(
 
 
 @pytest.fixture
-def brain(monkeypatch):
+def brain(monkeypatch, tmp_path):
+    b._BRAIN_HEALTH.clear()
+    b._MODEL_HEALTH.clear()
+    monkeypatch.setattr(b, "_brain_prefs_file", lambda: tmp_path / "brain-prefs.json")
     monkeypatch.setenv("EDITH_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "g-key")
     monkeypatch.setenv("NVIDIA_API_KEY", "n-key")
@@ -126,15 +129,17 @@ def test_exhausted_quota_falls_back_to_second_provider(brain, monkeypatch):
         },
         {"role": "tool", "tool_call_id": "c", "content": "ok"},
     ]
-    text, _ = _run(b._chat_stream(history, model="gemini-3.5-flash-lite"))
+    text, _ = _run(
+        b._chat_stream(history, model="gemini-3.5-flash-lite", provider="gemini")
+    )
     assert text == ["Hello"]
     nvidia = [r for r in seen if "nvidia" in str(r.url)]
     assert nvidia, "fell back to NVIDIA"
     assert (
         "extra_content" not in nvidia[-1].content.decode()
     )  # Gemini-only field stripped
-    # no long wait for an exhausted quota: Gemini was asked once per model, not retried
-    assert sum("googleapis" in str(r.url) for r in seen) == 2
+    # no long wait for an exhausted quota: Gemini was asked once, not retried
+    assert sum("googleapis" in str(r.url) for r in seen) == 1
 
 
 def test_no_brain_at_all_says_so(brain, monkeypatch):
@@ -164,7 +169,7 @@ def test_gemini_replay_carries_signatures(brain):
         },
         {"role": "tool", "tool_call_id": "c", "content": "ok"},
     ]
-    _run(b._chat_stream(history, model="gemini-3.5-flash-lite"))
+    _run(b._chat_stream(history, model="gemini-3.5-flash-lite", provider="gemini"))
     sent = json.loads(seen[0].content)
     assert sent["messages"][1]["tool_calls"][0]["extra_content"]["google"][
         "thought_signature"

@@ -32,6 +32,9 @@
       "package": "orjson",
       "version": "3.11.7",
       "advisories": [
+        "GHSA-8w9h-qcf8-jg86",
+        "GHSA-x24x-6cph-g679",
+        "GHSA-xx49-6mph-j9xm",
         "PYSEC-2026-4403",
         "PYSEC-2026-4405",
         "PYSEC-2026-4406"
@@ -39,6 +42,28 @@
       "reason": "No fixed orjson release exists: every release through 3.13.0, the latest, carries these advisories, and 3.12+ adds one more, so an update cannot clear them. EDITH does not import orjson; it is locked only through the optional learning-dspy extra (DSPy 3.5.0) and the optional openhands extra (openhands-sdk via lmnr tracing), so the core install does not include it. The serializer overflow is still reachable when those extras serialize untrusted model output, so this short exception must be removed as soon as a patched release ships.",
       "upstream": "https://pypi.org/pypi/orjson/3.11.7/json",
       "expires": "2027-01-11"
+    },
+    {
+      "lockfile": "uv.lock",
+      "package": "pillow",
+      "version": "13.0.0",
+      "advisories": [
+        "GHSA-rr9w-vmjp-9cg9"
+      ],
+      "reason": "No patched Pillow release exists yet: 13.0.0 is still the latest release on PyPI and the upstream fix (PR #10641) has not shipped. The issue affects ImageMath integer division/modulo on untrusted mode-I TIFF images (INT32_MIN / -1 or % -1). EDITH does not import or call PIL.ImageMath; it only renders cursor/pill overlays with Image, ImageDraw, ImageFilter, ImageFont, and ImageTk. Remove this exception once Pillow ships a patched release.",
+      "upstream": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+      "expires": "2027-03-10"
+    },
+    {
+      "lockfile": "uv.lock",
+      "package": "transformers",
+      "version": "5.17.0",
+      "advisories": [
+        "GHSA-p9cj-vqc4-6qf6"
+      ],
+      "reason": "The fix starts at transformers 5.25.0, which requires moving from vLLM 0.32.0 (PyTorch 2.13 stack) to vLLM 0.35.0 (PyTorch 2.14 / CUDA 13 stack), because vLLM 0.32.0 caps transformers below 5.20.0. This advisory affects the `transformers serve` CLI's /load_model and /v1/audio/transcriptions handlers, which EDITH does not expose or invoke; EDITH imports only AutoModelForCausalLM, AutoTokenizer, and BitsAndBytesConfig in optional training modules. Re-review this exception when upgrading the vLLM/PyTorch stack.",
+      "upstream": "https://nvd.nist.gov/vuln/detail/CVE-2026-145808",
+      "expires": "2027-03-10"
     },
     {
       "lockfile": "uv.lock",

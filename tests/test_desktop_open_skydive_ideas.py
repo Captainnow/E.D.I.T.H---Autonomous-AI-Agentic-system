@@ -140,7 +140,9 @@ def test_click_reports_whether_the_page_changed(monkeypatch):
 def _brain(monkeypatch, replies, results):
     seen, ran = [], []
 
-    def fake_stream(convo, own_browser=True, model=None, effort=None):
+    def fake_stream(
+        convo, own_browser=True, model=None, effort=None, task_profile=None
+    ):
         seen.append([dict(m) for m in convo])
         return (yield from ()) or replies.pop(0)
 
@@ -282,7 +284,9 @@ def test_a_call_written_as_text_is_never_spoken(monkeypatch):
     first = {**_call("desktop_click", {"id": 15, "app": "Edge"}), "content": said[:39]}
     replies = [first, {"role": "assistant", "content": said}]
 
-    def fake_stream(convo, own_browser=True, model=None, effort=None):
+    def fake_stream(
+        convo, own_browser=True, model=None, effort=None, task_profile=None
+    ):
         msg = replies.pop(0)
         for i in range(0, len(msg["content"]), 7):  # streamed in small pieces
             yield msg["content"][i : i + 7]

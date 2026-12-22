@@ -593,7 +593,13 @@ def classify_task(
     if not raw and not page_task and not focused:
         return TaskProfile("chat", "low", 0.0, None, 600, "empty prompt")
 
-    if raw and _GREETING_RE.fullmatch(raw) and not page_task and not focused and rounds == 0:
+    if (
+        raw
+        and _GREETING_RE.fullmatch(raw)
+        and not page_task
+        and not focused
+        and rounds == 0
+    ):
         return TaskProfile("chat", "low", 0.05, None, 400, "quick greeting")
 
     from edith.learning.routing.complexity import score_complexity
@@ -606,7 +612,9 @@ def classify_task(
     has_code = bool(sig.get("has_code") or _CODE_TASK_RE.search(raw))
     has_math = bool(sig.get("has_math"))
     has_reasoning = bool(
-        sig.get("has_reasoning") or sig.get("has_multi_step") or _PLAN_REASONING_RE.search(raw)
+        sig.get("has_reasoning")
+        or sig.get("has_multi_step")
+        or _PLAN_REASONING_RE.search(raw)
     )
     has_creative = bool(sig.get("has_creative"))
     has_research = bool(_RESEARCH_TASK_RE.search(raw))
@@ -617,7 +625,9 @@ def classify_task(
         task = "code"
         score = max(score, 0.42)
         reasons.append("code")
-    elif has_math or (has_reasoning and (has_deep or sig.get("has_multi_step") or score >= 0.4)):
+    elif has_math or (
+        has_reasoning and (has_deep or sig.get("has_multi_step") or score >= 0.4)
+    ):
         task = "reasoning"
         score = max(score, 0.45)
         reasons.append("math/reasoning")
@@ -668,7 +678,9 @@ def classify_task(
         max_tokens = 1400
     else:
         intensity = "high"
-        effort = "high" if (task in ("code", "reasoning") and score >= 0.72) else "medium"
+        effort = (
+            "high" if (task in ("code", "reasoning") and score >= 0.72) else "medium"
+        )
         max_tokens = 3200
 
     return TaskProfile(
@@ -748,7 +760,12 @@ def _configured_providers() -> list[str]:
 
 def _cooldown_seconds(exc: Exception | str) -> float:
     msg = str(exc).lower()
-    if "401" in msg or "403" in msg or "unauthorized" in msg or "invalid api key" in msg:
+    if (
+        "401" in msg
+        or "403" in msg
+        or "unauthorized" in msg
+        or "invalid api key" in msg
+    ):
         return 600.0
     if "404" in msg or "not found" in msg or "400" in msg or "bad request" in msg:
         return 300.0
@@ -829,7 +846,11 @@ def _note_brain_err(provider: str, model: str, exc: Exception | str) -> None:
         for (p, m), h in _MODEL_HEALTH.items()
         if p == provider and m != model and h.get("cooldown_until", 0.0) <= now
     ]
-    prov_cooldown = now + cd if (provider_wide or (provider != "openrouter" and not other_models)) else prev.get("cooldown_until", 0.0)
+    prov_cooldown = (
+        now + cd
+        if (provider_wide or (provider != "openrouter" and not other_models))
+        else prev.get("cooldown_until", 0.0)
+    )
     _BRAIN_HEALTH[provider] = {
         "ok": False if provider_wide else prev.get("ok", False),
         "ms": prev.get("ms", 0),
@@ -857,9 +878,15 @@ def _is_cooling(provider: str, model: str, now: float) -> float:
     p_cd = float(ph.get("cooldown_until", 0.0))
     m_cd = float(mh.get("cooldown_until", 0.0))
     # Provider-wide cooldown only applies to auth errors (or single-model cooldown)
-    if p_cd > now and ("401" in str(ph.get("last_error", "")) or "403" in str(ph.get("last_error", ""))):
+    if p_cd > now and (
+        "401" in str(ph.get("last_error", "")) or "403" in str(ph.get("last_error", ""))
+    ):
         return max(p_cd, m_cd)
-    return m_cd if m_cd > now else (p_cd if p_cd > now and provider != "openrouter" else 0.0)
+    return (
+        m_cd
+        if m_cd > now
+        else (p_cd if p_cd > now and provider != "openrouter" else 0.0)
+    )
 
 
 def _task_pref_candidates(
@@ -898,7 +925,10 @@ def _candidate_providers(
     """
     configured = _configured_providers()
     if not configured:
-        return [("", preferred_model or BRAIN_MODEL)]
+        first = preferred_model or BRAIN_MODEL
+        if first != CLOUD_MODEL:
+            return [("", first), ("", CLOUD_MODEL)]
+        return [("", first)]
     configured_set = set(configured)
     now = time.time()
     prefs = _load_brain_prefs()
@@ -906,7 +936,11 @@ def _candidate_providers(
     pin_model = (preferred_model or "").strip()
     if pin_model == CLOUD_MODEL:
         pin_model = ""
-    if not pin_prov and prefs["mode"] == "manual" and prefs["provider"] in configured_set:
+    if (
+        not pin_prov
+        and prefs["mode"] == "manual"
+        and prefs["provider"] in configured_set
+    ):
         pin_prov = prefs["provider"]
         pin_model = pin_model or prefs["model"]
 
@@ -914,7 +948,11 @@ def _candidate_providers(
         h = _BRAIN_HEALTH.get(p) or {}
         cooling = 1 if h.get("cooldown_until", 0.0) > now else 0
         if cooling:
-            return (1, h["cooldown_until"], PROVIDER_META.get(p, {}).get("priority", 99))
+            return (
+                1,
+                h["cooldown_until"],
+                PROVIDER_META.get(p, {}).get("priority", 99),
+            )
         ms = h.get("ms") or 0
         prio = PROVIDER_META.get(p, {}).get("priority", 99)
         return (0, float(ms) if ms > 0 else float(prio * 1500), prio)
@@ -933,7 +971,9 @@ def _candidate_providers(
         pin_prov = env_p
 
     base_ordered = sorted(configured, key=rank_provider)
-    if not pin_prov and not any((_BRAIN_HEALTH.get(p) or {}).get("ms") for p in configured):
+    if not pin_prov and not any(
+        (_BRAIN_HEALTH.get(p) or {}).get("ms") for p in configured
+    ):
         if env_p in configured_set:
             base_ordered = [env_p, *[p for p in base_ordered if p != env_p]]
 
@@ -963,7 +1003,9 @@ def _candidate_providers(
     if pin_prov and pin_prov in configured_set:
         pm = pin_model or (
             prefs["model"]
-            if prefs["mode"] == "manual" and prefs["provider"] == pin_prov and prefs["model"]
+            if prefs["mode"] == "manual"
+            and prefs["provider"] == pin_prov
+            and prefs["model"]
             else _default_model_for(pin_prov)
         )
         # Keep explicit manual or caller pins strictly first even if cooling
@@ -1068,7 +1110,11 @@ def brain_status() -> dict[str, Any]:
                 "signup": meta.get("signup", ""),
                 "default_model": default_model,
                 "active_model": _default_model_for(name)
-                if not (prefs["mode"] == "manual" and prefs["provider"] == name and prefs["model"])
+                if not (
+                    prefs["mode"] == "manual"
+                    and prefs["provider"] == name
+                    and prefs["model"]
+                )
                 else prefs["model"],
                 "models": meta.get("models", [default_model] if default_model else []),
                 "priority": meta.get("priority", 99),
@@ -1097,8 +1143,11 @@ def brain_status() -> dict[str, Any]:
         "model": prefs["model"],
         "openrouter_free_only": True,
         "active": {
-            "provider": _BRAIN_ACTIVE["provider"] or (candidates[0][0] if candidates else ""),
-            "model": _BRAIN_ACTIVE["model"] or _BRAIN["model"] or (candidates[0][1] if candidates else ""),
+            "provider": _BRAIN_ACTIVE["provider"]
+            or (candidates[0][0] if candidates else ""),
+            "model": _BRAIN_ACTIVE["model"]
+            or _BRAIN["model"]
+            or (candidates[0][1] if candidates else ""),
             "ms": _BRAIN_ACTIVE["ms"] or _BRAIN["ms"],
             "task": _BRAIN_ACTIVE.get("task", ""),
             "intensity": _BRAIN_ACTIVE.get("intensity", ""),
@@ -1128,7 +1177,10 @@ def brain_health_summary() -> tuple[int, str]:
     active = _BRAIN_ACTIVE.get("provider") or healthy[0]
     ms = (_BRAIN_HEALTH.get(active) or {}).get("ms", 0)
     ms_note = f", {ms} ms" if ms else ""
-    return 100, f"{len(healthy)}/{len(configured)} free APIs ready (active: {active}{ms_note})"
+    return (
+        100,
+        f"{len(healthy)}/{len(configured)} free APIs ready (active: {active}{ms_note})",
+    )
 
 
 def probe_providers(target: str = "") -> dict[str, Any]:
@@ -1163,13 +1215,31 @@ def probe_providers(target: str = "") -> dict[str, Any]:
             if r.status_code >= 400:
                 msg = f"HTTP {r.status_code}: {r.text[:160]}"
                 _note_brain_err(prov, model_id, msg)
-                return {"provider": prov, "model": model_id, "ok": False, "ms": ms, "error": msg}
+                return {
+                    "provider": prov,
+                    "model": model_id,
+                    "ok": False,
+                    "ms": ms,
+                    "error": msg,
+                }
             _note_brain_ok(prov, model_id, ms)
-            return {"provider": prov, "model": model_id, "ok": True, "ms": ms, "error": ""}
+            return {
+                "provider": prov,
+                "model": model_id,
+                "ok": True,
+                "ms": ms,
+                "error": "",
+            }
         except Exception as exc:
             ms = int((time.monotonic() - t0) * 1000)
             _note_brain_err(prov, model_id, exc)
-            return {"provider": prov, "model": model_id, "ok": False, "ms": ms, "error": str(exc)[:200]}
+            return {
+                "provider": prov,
+                "model": model_id,
+                "ok": False,
+                "ms": ms,
+                "error": str(exc)[:200],
+            }
 
     with ThreadPoolExecutor(max_workers=min(6, len(targets))) as ex:
         results = list(ex.map(check_one, targets))
@@ -1193,7 +1263,9 @@ def _endpoint(
         base = os.environ.get("EDITH_API_BASE", base)
     base = base.rstrip("/")
     key = (_load_keys().get(key_name, "") or os.environ.get(key_name, "")).strip()
-    if not model or model == CLOUD_MODEL:  # OmniRoute's combo name means nothing to a provider
+    if (
+        not model or model == CLOUD_MODEL
+    ):  # OmniRoute's combo name means nothing to a provider
         model = default
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
@@ -1735,9 +1807,7 @@ def _chat(
         if not headers:  # OmniRoute
             body["reasoning_effort"] = "none"
         else:
-            _apply_provider_quirks(
-                body, prov, url, messages, effort=profile.effort
-            )
+            _apply_provider_quirks(body, prov, url, messages, effort=profile.effort)
         if tools:
             body["tools"] = _tools()
         try:
@@ -4015,8 +4085,14 @@ def _maybe_brain_cmd(said: str) -> str | None:
     if _BRAIN_STATUS_RE.fullmatch(text):
         st = brain_status()
         active = st["active"]
-        ready = [p["id"] for p in st["providers"] if p["configured"] and not p["cooldown_s"]]
-        mode = "auto-switching by task & intensity" if st["mode"] == "auto" else f"pinned to {st['provider']}"
+        ready = [
+            p["id"] for p in st["providers"] if p["configured"] and not p["cooldown_s"]
+        ]
+        mode = (
+            "auto-switching by task & intensity"
+            if st["mode"] == "auto"
+            else f"pinned to {st['provider']}"
+        )
         ms_note = f" ({active['ms']} ms)" if active.get("ms") else ""
         route_note = (
             f" for {active['task']} ({active['intensity']})"
@@ -4049,7 +4125,9 @@ def _maybe_brain_cmd(said: str) -> str | None:
         prov = _load_brain_prefs()["provider"] or (_configured_providers() or [""])[0]
         low = model_id.lower()
         for pid, meta in PROVIDER_META.items():
-            if any(x.lower() == low for x in meta.get("models", [])) and _provider_key(pid):
+            if any(x.lower() == low for x in meta.get("models", [])) and _provider_key(
+                pid
+            ):
                 prov = pid
                 break
         else:
@@ -4170,7 +4248,9 @@ def edith_brain_key_set(request: Request, body: dict[str, Any]) -> dict[str, Any
 
 
 @edith_router.post("/v1/edith/brain/probe")
-def edith_brain_probe(request: Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+def edith_brain_probe(
+    request: Request, body: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Test one or all configured providers and update measured latency/health."""
     _check(request)
     target = str((body or {}).get("provider") or "")

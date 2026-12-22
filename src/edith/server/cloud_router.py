@@ -84,8 +84,9 @@ def _load_keys() -> dict[str, str]:
                 ):
                     if len(val) >= 2:
                         val = val[1:-1]
-                if val:
-                    keys[k.strip()] = val
+                key_name = k.strip()
+                if val or key_name not in keys:
+                    keys[key_name] = val
     return keys
 
 
