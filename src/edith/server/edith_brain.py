@@ -2780,6 +2780,59 @@ def _instant(conv: str, said: str) -> str | None:
         if name == "desktop_keys" and result.startswith("Pressed"):
             return "Done."  # not the whole window title, out loud
         return _FINAL.pop(conv, result)  # read_screen's private answer
+    return _instant_freefall(conv, text, said)
+
+
+def _active_app_name() -> str | None:
+    if not desktop_control_enabled():
+        return None
+    try:
+        from edith.server import desktop_control
+
+        return desktop_control._front_title()
+    except Exception:
+        return None
+
+
+def _instant_freefall(conv: str, text: str, said: str) -> str | None:
+    """Zero-LLM instant grammar adapted from Freefall (runs through normal tools)."""
+    from edith.live import instant as ff_instant
+
+    intent = ff_instant.match(
+        text,
+        last_scroll=ff_instant.get_last_scroll(conv),
+        app=_active_app_name(),
+    )
+    if intent is None:
+        return None
+    if intent.kind == "open_url":
+        return _run_tool(conv, "open_website", {"url_or_search": intent.text}, said)
+    if intent.kind == "open":
+        from edith.server import pc_control
+
+        key = intent.text.lower()
+        if (
+            key not in pc_control._ALIASES
+            and key not in pc_control._start_menu_shortcuts()
+        ):
+            return None
+        return _run_tool(conv, "open_app", {"name": intent.text}, said)
+    if not desktop_control_enabled():
+        return None
+    if intent.kind in ("scroll", "repeat"):
+        res = _run_tool(
+            conv,
+            "desktop_scroll",
+            {"direction": intent.direction, "amount": intent.amount},
+            said,
+        )
+        ff_instant.record_scroll(conv, intent.direction, intent.amount)
+        return "Done." if str(res).startswith("Scrolled") else res
+    if intent.kind == "press":
+        res = _run_tool(conv, "desktop_keys", {"keys": "+".join(intent.keys)}, said)
+        return "Done." if str(res).startswith("Pressed") else res
+    if intent.kind == "type":
+        return _run_tool(conv, "desktop_type", {"text": intent.text}, said)
     return None
 
 
@@ -3162,6 +3215,11 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         live = None
     if focused:
         convo.append({"role": "system", "content": focus_session.note(focused)})
+        from edith.live.app_notes import AppNotes
+
+        app_name = focused.get("app") if isinstance(focused, dict) else None
+        if block := AppNotes.default().prompt_block(app_name):
+            convo.append({"role": "system", "content": block})
     if live and "Tool failed" in live:
         presence.outcome(False)
     if live and not re.search(r'Tool failed|"error"|:\n\[\]$', live):
@@ -4255,6 +4313,55 @@ def edith_brain_probe(
     _check(request)
     target = str((body or {}).get("provider") or "")
     return probe_providers(target)
+
+
+@edith_router.get("/v1/edith/app-notes")
+def edith_app_notes_list(request: Request) -> dict[str, Any]:
+    """Return all saved per-app instructions."""
+    _check(request)
+    from edith.live.app_notes import AppNotes, AppNotesError
+
+    try:
+        return {"apps": AppNotes.default().all()}
+    except AppNotesError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@edith_router.post("/v1/edith/app-notes")
+def edith_app_notes_add(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """Add one short instruction for a specific app."""
+    _check(request, json_body=True)
+    from edith.live.app_notes import AppNotes, AppNotesError
+
+    app = str(body.get("app") or "")
+    note = str(body.get("note") or "")
+    try:
+        stored, lines = AppNotes.default().add(app, note)
+    except AppNotesError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"app": stored, "notes": lines}
+
+
+@edith_router.delete("/v1/edith/app-notes/{app}")
+def edith_app_notes_remove(request: Request, app: str) -> dict[str, Any]:
+    """Remove all saved notes for one app."""
+    _check(request)
+    from edith.live.app_notes import AppNotes
+
+    removed = AppNotes.default().remove(app)
+    return {"removed": removed}
+
+
+@edith_router.get("/v1/edith/clocks")
+def edith_clocks_summary(request: Request) -> dict[str, Any]:
+    """Six-clock per-action latency summary (p50/p95 in ms)."""
+    _check(request)
+    from edith.live.clocks import ACTION_CLOCKS
+
+    return {
+        "summary": ACTION_CLOCKS.summary(),
+        "recent": ACTION_CLOCKS.recent(20),
+    }
 
 
 @edith_router.post("/v1/edith/history")

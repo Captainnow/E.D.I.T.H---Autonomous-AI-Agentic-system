@@ -458,6 +458,19 @@ def _front() -> int:
     return found[0] if found else fg
 
 
+def _front_title() -> str:
+    """Title of the front non-EDITH window (empty string when unavailable)."""
+    hwnd = _front()
+    if not hwnd:
+        return ""
+    length = _user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    _user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
 def _whatsapp_guard(args: dict[str, Any]) -> str | None:
     """Enter in a WhatsApp message box sends it: only the WhatsApp flow may do that,
     after the user confirmed the exact text and said send."""
@@ -886,7 +899,9 @@ def _point(win: Any, app: str, args: dict[str, Any]) -> Any:
         "double": bool(args.get("double")),
         "right": bool(args.get("right")),
     }
-    if _RISKY.search(target):
+    from edith.live.risk_gate import is_risky as _risk_gate_hit
+
+    if _RISKY.search(target) or _risk_gate_hit(target):
         return {
             "confirm": f"I'm about to click “{target}” in {win.Name}. That may delete, send, buy, "
             "install or change something. Say yes to click it, or cancel.",
@@ -1006,8 +1021,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "double": bool(args.get("double")),
                 "right": bool(args.get("right")),
             }
+            from edith.live.risk_gate import is_risky as _risk_gate_hit
+
             # A text box named "Post body" only takes typing; buttons and links act.
-            if ctrl.type not in _TEXT_BOXES and _RISKY.search(ctrl.name or target):
+            if ctrl.type not in _TEXT_BOXES and (
+                _RISKY.search(ctrl.name or target)
+                or _risk_gate_hit(ctrl.name or target)
+            ):
                 return {
                     "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. That may delete, send, buy, install "
                     "or change something. Say yes to click it, or cancel.",

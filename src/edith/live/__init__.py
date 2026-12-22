@@ -14,4 +14,9 @@ own voice: speech in is local Whisper, speech out is her Edge / cloned voice.
   perception    the front window as pruned UI elements with short refs (e1, e2...)
   memory        what was on screen and done last, so "the second one" / "that" resolve
   executor      ui_look / ui_act: act on a ref, wait for the window to settle, report back
+  instant       zero-LLM instant commands with 15 s scroll repeat memory (from Freefall)
+  frame_gate    change-gated screen thumbnails to skip duplicate frames (from Freefall)
+  clocks        six-clock per-action latency telemetry with p50/p95 stats (from Freefall)
+  app_notes     locked per-app instructions stored in ~/.edith/app-notes.json (from Freefall)
+  risk_gate     NFKC/homoglyph/multilingual offline risk classifier (from Freefall)
 """
