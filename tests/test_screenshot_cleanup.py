@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import struct
 
+import pytest
+
 from edith.server import screen_sight as ss
 from edith.server import task_runner as tr
 
@@ -82,6 +84,7 @@ def test_a_task_without_screenshots_does_no_sweep(monkeypatch):
 
 
 def test_grab_counts_screenshots(monkeypatch):
+    pytest.importorskip("PIL")
     from PIL import Image, ImageGrab
 
     monkeypatch.setattr(ss, "virtual_screen", lambda: (0, 0, 100, 100))
