@@ -3,17 +3,6 @@
   "exceptions": [
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
-      "package": "chrono",
-      "version": "0.4.45",
-      "advisories": [
-        "RUSTSEC-2026-0543"
-      ],
-      "reason": "chrono is pulled in transitively by serde_with 3.21.0 in the Tauri desktop lockfile. This is a maintenance-only notice affecting all chrono versions with no patched release, not a security vulnerability. Remove this exception once Tauri's dependency tree migrates away from chrono to jiff or time.",
-      "upstream": "https://rustsec.org/advisories/RUSTSEC-2026-0543.html",
-      "expires": "2027-03-10"
-    },
-    {
-      "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "glib",
       "version": "0.18.5",
       "advisories": [
