@@ -89,8 +89,7 @@ class TraceAnalyzer:
         """Compute an overall summary of all traces in the time range."""
         data = json.loads(self._rust.summary(since, until))
         sts_map = {
-            k: StepTypeStats(**v)
-            for k, v in data.pop("step_type_stats", {}).items()
+            k: StepTypeStats(**v) for k, v in data.pop("step_type_stats", {}).items()
         }
         return TraceSummary(step_type_stats=sts_map, **data)
 

@@ -59,9 +59,7 @@ class TestAppendMessage:
             "content": "hello!",
         }
 
-    def test_concurrent_appends_from_separate_stores_keep_both_messages(
-        self, tmp_path
-    ):
+    def test_concurrent_appends_from_separate_stores_keep_both_messages(self, tmp_path):
         """Concurrent read-modify-write appends must not overwrite each other."""
         import threading
 

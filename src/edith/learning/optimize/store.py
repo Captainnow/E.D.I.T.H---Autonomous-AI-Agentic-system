@@ -186,9 +186,7 @@ def _dict_to_trial(data: Dict[str, Any]) -> TrialResult:
         samples_evaluated=data.get("samples_evaluated", 0),
         analysis=data.get("analysis", ""),
         failure_modes=data.get("failure_modes", []),
-        sample_scores=[
-            _dict_to_sample_score(s) for s in data.get("sample_scores", [])
-        ],
+        sample_scores=[_dict_to_sample_score(s) for s in data.get("sample_scores", [])],
         structured_feedback=structured_feedback,
         per_benchmark=[
             BenchmarkScore(
@@ -239,9 +237,7 @@ class OptimizationStore:
         trials = [_dict_to_trial(t) for t in data.get("trials", [])]
         raw_best = data.get("best_trial")
         best_trial = _dict_to_trial(raw_best) if isinstance(raw_best, dict) else None
-        pareto_frontier = [
-            _dict_to_trial(t) for t in data.get("pareto_frontier", [])
-        ]
+        pareto_frontier = [_dict_to_trial(t) for t in data.get("pareto_frontier", [])]
         return OptimizationRun(
             run_id=data["run_id"],
             search_space=_dict_to_search_space(data.get("search_space", {})),

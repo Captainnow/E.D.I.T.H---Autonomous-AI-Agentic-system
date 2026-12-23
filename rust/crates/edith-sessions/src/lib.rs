@@ -129,8 +129,10 @@ impl SessionStore {
         }
     }
 
-    /// Look up an active session by (channel, channel_user_id) or user_id,
-    /// respecting `max_age_hours`, or create a fresh one.
+    /// Look up an active session by `user_id`, respecting `max_age_hours`, or
+    /// create a fresh one. Channel identifiers are attached as metadata so two
+    /// different conversation keys (e.g. `telegram:111` vs `telegram:222`) from
+    /// the same sender remain strictly isolated.
     pub fn get_or_create(
         &self,
         user_id: &str,
@@ -139,34 +141,32 @@ impl SessionStore {
         display_name: &str,
     ) -> Session {
         let now = now_secs();
-        let existing: Option<(String, f64)> = if !channel.is_empty() && !channel_user_id.is_empty() {
-            self.conn
-                .query_row(
-                    "SELECT s.session_id, s.last_activity
-                     FROM channel_links c
-                     JOIN sessions s ON s.session_id = c.session_id
-                     WHERE c.channel = ?1 AND c.channel_user_id = ?2
-                     ORDER BY s.last_activity DESC LIMIT 1",
-                    params![channel, channel_user_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .ok()
-        } else {
-            self.conn
-                .query_row(
-                    "SELECT session_id, last_activity
-                     FROM sessions
-                     WHERE user_id = ?1
-                     ORDER BY last_activity DESC LIMIT 1",
-                    params![user_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .ok()
-        };
+        let existing: Option<(String, f64)> = self
+            .conn
+            .query_row(
+                "SELECT session_id, last_activity
+                 FROM sessions
+                 WHERE user_id = ?1
+                 ORDER BY last_activity DESC LIMIT 1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
 
         if let Some((sid, last_activity)) = existing {
             let age_hours = (now - last_activity) / 3600.0;
             if age_hours <= self.max_age_hours {
+                if !channel.is_empty() && !channel_user_id.is_empty() {
+                    let _ = self.conn.execute(
+                        "INSERT OR REPLACE INTO channel_links (session_id, channel, channel_user_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![sid, channel, channel_user_id],
+                    );
+                    let _ = self.conn.execute(
+                        "UPDATE sessions SET last_activity = ?1 WHERE session_id = ?2",
+                        params![now, sid],
+                    );
+                }
                 return self.load_session(&sid);
             }
         }
@@ -584,6 +584,26 @@ mod tests {
         let s2 = store.get_or_create("u1", "slack", "U001", "Alice");
         assert_eq!(s1.session_id, s2.session_id);
         assert_eq!(s1.identity.display_name, "Alice");
+    }
+
+    #[test]
+    fn test_get_or_create_isolates_distinct_user_ids_same_channel_sender() {
+        let store = mem_store();
+        let s1 = store.get_or_create("telegram:111", "telegram", "sender-1", "Alice");
+        store
+            .save_message(&s1.session_id, "user", "111", "telegram")
+            .unwrap();
+        let s2 = store.get_or_create("telegram:222", "telegram", "sender-1", "Alice");
+        store
+            .save_message(&s2.session_id, "user", "222", "telegram")
+            .unwrap();
+        assert_ne!(s1.session_id, s2.session_id);
+        let r1 = store.get_or_create("telegram:111", "telegram", "sender-1", "Alice");
+        let r2 = store.get_or_create("telegram:222", "telegram", "sender-1", "Alice");
+        assert_eq!(r1.messages.len(), 1);
+        assert_eq!(r1.messages[0].content, "111");
+        assert_eq!(r2.messages.len(), 1);
+        assert_eq!(r2.messages[0].content, "222");
     }
 
     #[test]

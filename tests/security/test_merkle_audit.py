@@ -98,45 +98,36 @@ class TestMerkleAudit:
     def test_concurrent_loggers_preserve_chain(self, tmp_path):
         """Concurrent writers must link each event to the committed predecessor."""
         db_path = tmp_path / "audit.db"
-        first_tail_read = threading.Event()
-        release_first_tail_read = threading.Event()
-
-        class ControlledAuditLogger(AuditLogger):
-            def tail_hash(self):
-                if not first_tail_read.is_set():
-                    first_tail_read.set()
-                    assert release_first_tail_read.wait(timeout=5)
-                return super().tail_hash()
-
-        loggers = [
-            ControlledAuditLogger(db_path=db_path),
-            ControlledAuditLogger(db_path=db_path),
-        ]
+        worker_count = 4
+        events_per_worker = 5
+        barrier = threading.Barrier(worker_count)
+        loggers = [AuditLogger(db_path=db_path) for _ in range(worker_count)]
         errors = []
 
-        def write(logger, content):
+        def write(logger, worker_idx):
             try:
-                logger.log(_make_event(content=content))
+                barrier.wait(timeout=5)
+                for seq in range(events_per_worker):
+                    logger.log(_make_event(content=f"w{worker_idx}-{seq}"))
             except Exception as exc:  # noqa: BLE001 - capture race symptoms
                 errors.append(exc)
 
-        first = threading.Thread(target=write, args=(loggers[0], "first"))
-        second = threading.Thread(target=write, args=(loggers[1], "second"))
-        first.start()
-        assert first_tail_read.wait(timeout=5)
-        second.start()
-        release_first_tail_read.set()
-        first.join(timeout=5)
-        second.join(timeout=5)
+        threads = [
+            threading.Thread(target=write, args=(loggers[i], i))
+            for i in range(worker_count)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
 
         assert errors == []
-        assert not first.is_alive()
-        assert not second.is_alive()
+        assert all(not t.is_alive() for t in threads)
         for logger in loggers:
             logger.close()
 
         verifier = AuditLogger(db_path=db_path)
-        assert verifier.count() == 2
+        assert verifier.count() == worker_count * events_per_worker
         assert verifier.verify_chain() == (True, None)
         verifier.close()
 

@@ -306,6 +306,10 @@ fn flush_inner(inner: &mut StoreInner) -> Result<(), EdithError> {
                 }
             }
             conn.execute_batch("COMMIT").map_err(db_err)?;
+            // Checkpoint committed WAL frames into the main DB file so separate
+            // connections using Python's system libsqlite3 on Linux observe
+            // flushed rows immediately without relying on cross-library -shm locks.
+            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
             Ok(())
         })();
         if res.is_err() {

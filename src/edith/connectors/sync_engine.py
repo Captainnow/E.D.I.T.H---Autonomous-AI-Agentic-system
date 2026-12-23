@@ -23,9 +23,7 @@ class SyncEngine:
     def __init__(self, pipeline: IngestionPipeline, *, state_db: str = "") -> None:
         self._pipeline = pipeline
         db_path = (
-            DEFAULT_CONFIG_DIR / "sync_state.db"
-            if not state_db
-            else Path(state_db)
+            DEFAULT_CONFIG_DIR / "sync_state.db" if not state_db else Path(state_db)
         )
         self._rust = get_rust_module().SyncStateStore(str(db_path))
 

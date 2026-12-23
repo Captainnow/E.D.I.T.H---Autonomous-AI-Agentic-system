@@ -611,10 +611,10 @@ impl PyPhaseMetrics {
     }
 }
 
+type SummaryStatsTuple = (f64, f64, f64, f64, f64, f64);
+
 #[pyfunction]
-pub fn compute_summary_stats(
-    values: Vec<f64>,
-) -> PyResult<Option<(f64, f64, f64, f64, f64, f64)>> {
+pub fn compute_summary_stats(values: Vec<f64>) -> PyResult<Option<SummaryStatsTuple>> {
     Ok(openjarvis_telemetry::compute_stats(&values)
         .map(|s| (s.mean, s.p50, s.p95, s.min, s.max, s.std)))
 }

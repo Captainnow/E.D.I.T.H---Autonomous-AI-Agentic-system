@@ -499,6 +499,13 @@ fn load_steps(conn: &Connection, trace_id: &str) -> Result<Vec<TraceStep>, Edith
 }
 
 #[cfg(test)]
+impl TraceStore {
+    fn open_for_test(path: &Path) -> Self {
+        Self::new(path).unwrap()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -607,12 +614,5 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 0);
-    }
-}
-
-#[cfg(test)]
-impl TraceStore {
-    fn open_for_test(path: &Path) -> Self {
-        Self::new(path).unwrap()
     }
 }
