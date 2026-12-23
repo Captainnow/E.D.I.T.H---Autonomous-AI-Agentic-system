@@ -668,9 +668,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Fastest first word with natural, crisp replies",
         "trait": "Ultra-low latency",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 500, "note": "Greetings & quick Q&A"},
-            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1200, "note": "General conversation"},
-            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 2500, "note": "Long or multi-part chat"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 500,
+                "note": "Greetings & quick Q&A",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": None,
+                "speed_target_ms": 1200,
+                "note": "General conversation",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "medium",
+                "speed_target_ms": 2500,
+                "note": "Long or multi-part chat",
+            },
         },
     },
     "pc": {
@@ -678,9 +693,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Accurate tool calls and reliable UI element picks",
         "trait": "Tool-calling precision",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 700, "note": "Single desktop/app actions"},
-            "medium": {"max_tokens": 1400, "effort": "low", "speed_target_ms": 1200, "note": "Page clicks & form actions"},
-            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 2500, "note": "Multi-step UI recovery"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 700,
+                "note": "Single desktop/app actions",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": "low",
+                "speed_target_ms": 1200,
+                "note": "Page clicks & form actions",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "medium",
+                "speed_target_ms": 2500,
+                "note": "Multi-step UI recovery",
+            },
         },
     },
     "research": {
@@ -688,9 +718,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Synthesize web results & long context faithfully",
         "trait": "Long context & accuracy",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 800, "note": "Quick lookups & facts"},
-            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1500, "note": "Summaries & comparisons"},
-            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 3000, "note": "Deep synthesis across sources"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 800,
+                "note": "Quick lookups & facts",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": None,
+                "speed_target_ms": 1500,
+                "note": "Summaries & comparisons",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "medium",
+                "speed_target_ms": 3000,
+                "note": "Deep synthesis across sources",
+            },
         },
     },
     "creative": {
@@ -698,9 +743,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Clear tone, structure, and nuanced expression",
         "trait": "Prose quality",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 800, "note": "Short messages & drafts"},
-            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1500, "note": "Emails, posts & docs"},
-            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 3000, "note": "Long-form writing"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 800,
+                "note": "Short messages & drafts",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": None,
+                "speed_target_ms": 1500,
+                "note": "Emails, posts & docs",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "medium",
+                "speed_target_ms": 3000,
+                "note": "Long-form writing",
+            },
         },
     },
     "code": {
@@ -708,9 +768,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Bug-free code, patches, tests & architecture",
         "trait": "Code intelligence",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 900, "note": "Quick snippets & regex"},
-            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1800, "note": "Bug fixes & functions"},
-            "high": {"max_tokens": 3200, "effort": "high", "speed_target_ms": 4000, "note": "Architecture & deep debugging"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 900,
+                "note": "Quick snippets & regex",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": None,
+                "speed_target_ms": 1800,
+                "note": "Bug fixes & functions",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "high",
+                "speed_target_ms": 4000,
+                "note": "Architecture & deep debugging",
+            },
         },
     },
     "reasoning": {
@@ -718,9 +793,24 @@ TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
         "goal": "Rigorous logic, proofs, plans & trade-offs",
         "trait": "Reasoning depth",
         "tiers": {
-            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 900, "note": "Quick calculations"},
-            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 2000, "note": "Plans & comparisons"},
-            "high": {"max_tokens": 3200, "effort": "high", "speed_target_ms": 4500, "note": "Proofs & hard analysis"},
+            "low": {
+                "max_tokens": 600,
+                "effort": None,
+                "speed_target_ms": 900,
+                "note": "Quick calculations",
+            },
+            "medium": {
+                "max_tokens": 1400,
+                "effort": None,
+                "speed_target_ms": 2000,
+                "note": "Plans & comparisons",
+            },
+            "high": {
+                "max_tokens": 3200,
+                "effort": "high",
+                "speed_target_ms": 4500,
+                "note": "Proofs & hard analysis",
+            },
         },
     },
 }
@@ -1336,9 +1426,7 @@ def build_task_model_map(configured: set[str] | None = None) -> list[dict[str, A
             ready = [x for x in models_out if x["configured"] and x["cooldown_s"] == 0]
             tiers_out[intensity] = {
                 **tmeta,
-                "best": f"{ready[0]['provider']}/{ready[0]['model']}"
-                if ready
-                else "",
+                "best": f"{ready[0]['provider']}/{ready[0]['model']}" if ready else "",
                 "ready_count": len(ready),
                 "models": models_out,
             }
@@ -1486,7 +1574,11 @@ def warm_brain(*, background: bool = True, force: bool = False) -> None:
                     models_url,
                     headers=req_headers,
                     timeout=httpx.Timeout(
-                        timeout=6.0, connect=CONNECT_TIMEOUT_S, read=5.0, write=4.0, pool=4.0
+                        timeout=6.0,
+                        connect=CONNECT_TIMEOUT_S,
+                        read=5.0,
+                        write=4.0,
+                        pool=4.0,
                     ),
                 )
                 ms = int((time.monotonic() - t0) * 1000)
@@ -2200,7 +2292,9 @@ def _prepare_chat_req(
         "max_tokens": max_tok,
     }
     if stream:
-        body["reasoning_effort"] = effort or os.environ.get("EDITH_BRAIN_EFFORT", "none")
+        body["reasoning_effort"] = effort or os.environ.get(
+            "EDITH_BRAIN_EFFORT", "none"
+        )
         body["temperature"] = _dynamic_temperature(profile)
         body["stream"] = True
     if not headers:  # OmniRoute
@@ -2779,7 +2873,9 @@ def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str
         from edith.server import presence
 
         failed = bool(
-            re.search(r"^(?:Tool failed|Not done|Stopped:|Refused|Unknown tool)", result)
+            re.search(
+                r"^(?:Tool failed|Not done|Stopped:|Refused|Unknown tool)", result
+            )
         )
         presence.outcome(not failed)
     except Exception:
@@ -4642,8 +4738,10 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
     active_prov = _BRAIN_ACTIVE.get("provider") or (
         candidates[0][0] if candidates else ""
     )
-    active_model = _BRAIN["model"] or _BRAIN_ACTIVE.get("model") or (
-        candidates[0][1] if candidates else ""
+    active_model = (
+        _BRAIN["model"]
+        or _BRAIN_ACTIVE.get("model")
+        or (candidates[0][1] if candidates else "")
     )
     out: dict[str, Any] = {
         "cpu": psutil.cpu_percent(sample),

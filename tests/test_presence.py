@@ -188,7 +188,9 @@ def test_edith_marvel_persona_and_dynamic_temperature(monkeypatch):
     assert "dynamic" in prompt.lower() or "personality" in prompt.lower()
     monkeypatch.delenv("EDITH_BRAIN_TEMP", raising=False)
     assert b._dynamic_temperature(b.classify_task("hello")) >= 0.7
-    assert b._dynamic_temperature(b.classify_task("open chrome and click settings")) == 0.2
+    assert (
+        b._dynamic_temperature(b.classify_task("open chrome and click settings")) == 0.2
+    )
     assert b._dynamic_temperature(b.classify_task("fix this python bug")) == 0.2
     assert (
         b._dynamic_temperature(
