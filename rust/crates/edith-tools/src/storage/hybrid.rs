@@ -17,6 +17,80 @@ use std::collections::HashMap;
 /// Default RRF smoothing constant.
 const DEFAULT_K: f64 = 60.0;
 
+/// Fuse multiple ranked result lists using weighted Reciprocal Rank Fusion.
+///
+/// `RRF_score(d) = sum(weight_i / (k + rank_i(d)))` where `rank_i` is 1-based.
+/// Keyed by `content`, preserving the first seen result's metadata/source.
+pub fn reciprocal_rank_fusion(
+    ranked_lists: &[Vec<RetrievalResult>],
+    k: f64,
+    weights: Option<&[f64]>,
+) -> Vec<RetrievalResult> {
+    let default_weights: Vec<f64>;
+    let w: &[f64] = match weights {
+        Some(ws) => ws,
+        None => {
+            default_weights = vec![1.0; ranked_lists.len()];
+            &default_weights
+        }
+    };
+
+    let mut fused: HashMap<String, (f64, RetrievalResult)> = HashMap::new();
+    for (weight, results) in w.iter().zip(ranked_lists.iter()) {
+        for (rank_0, result) in results.iter().enumerate() {
+            let rrf_score = weight / (k + (rank_0 + 1) as f64);
+            let entry = fused
+                .entry(result.content.clone())
+                .or_insert_with(|| (0.0, result.clone()));
+            entry.0 += rrf_score;
+        }
+    }
+
+    let mut scored: Vec<(f64, RetrievalResult)> = fused
+        .into_values()
+        .map(|(rrf_score, mut result)| {
+            result.score = rrf_score;
+            (rrf_score, result)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Zero-copy index-returning RRF: accepts only content keys and returns
+/// `(list_idx, item_idx, rrf_score)` sorted by descending score so Python can
+/// reorder original objects without serializing metadata dicts across PyO3.
+pub fn reciprocal_rank_fusion_indices(
+    ranked_keys: &[Vec<String>],
+    k: f64,
+    weights: Option<&[f64]>,
+) -> Vec<(usize, usize, f64)> {
+    let default_weights: Vec<f64>;
+    let w: &[f64] = match weights {
+        Some(ws) => ws,
+        None => {
+            default_weights = vec![1.0; ranked_keys.len()];
+            &default_weights
+        }
+    };
+
+    let mut fused: HashMap<&str, (usize, usize, f64)> = HashMap::new();
+    for (list_idx, (weight, keys)) in w.iter().zip(ranked_keys.iter()).enumerate() {
+        for (item_idx, key) in keys.iter().enumerate() {
+            let rrf_score = weight / (k + (item_idx + 1) as f64);
+            let entry = fused
+                .entry(key.as_str())
+                .or_insert((list_idx, item_idx, 0.0));
+            entry.2 += rrf_score;
+        }
+    }
+
+    let mut out: Vec<(usize, usize, f64)> = fused.into_values().collect();
+    out.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
 /// Hybrid memory backend that fuses results from multiple backends via RRF.
 pub struct HybridMemory {
     backends: Vec<Box<dyn MemoryBackend>>,
@@ -239,5 +313,26 @@ mod tests {
         // RRF: 1/(60+1) + 1/(60+1) = 2/61
         let expected = 2.0 / 61.0;
         assert!((fused[0].score - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_reciprocal_rank_fusion_indices_weighted() {
+        let lists = vec![
+            vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            vec!["b".to_string(), "d".to_string(), "a".to_string()],
+        ];
+        let weights = [1.0, 2.0];
+        let out = reciprocal_rank_fusion_indices(&lists, 60.0, Some(&weights));
+        assert_eq!(out.len(), 4);
+        // "b": 1/(60+2) + 2/(60+1) should rank first, keeping first-seen (0, 1)
+        assert_eq!(out[0].0, 0);
+        assert_eq!(out[0].1, 1);
+        let expected_b = 1.0 / 62.0 + 2.0 / 61.0;
+        assert!((out[0].2 - expected_b).abs() < 1e-12);
+        // "a": 1/(60+1) + 2/(60+3) should rank second, keeping first-seen (0, 0)
+        assert_eq!(out[1].0, 0);
+        assert_eq!(out[1].1, 0);
+        let expected_a = 1.0 / 61.0 + 2.0 / 63.0;
+        assert!((out[1].2 - expected_a).abs() < 1e-12);
     }
 }

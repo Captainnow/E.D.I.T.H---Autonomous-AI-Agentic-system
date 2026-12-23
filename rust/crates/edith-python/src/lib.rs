@@ -108,6 +108,7 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<storage::PyColBERTMemory>()?;
     m.add_class::<storage::PyHybridMemory>()?;
     m.add_class::<storage::PyKnowledgeGraphMemory>()?;
+    m.add_class::<storage::PyKnowledgeGraphStore>()?;
 
     // --- Security ---
     m.add_class::<security::PySecretScanner>()?;
@@ -122,6 +123,7 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // --- Telemetry ---
     m.add_class::<telemetry::PyTelemetryStore>()?;
     m.add_class::<telemetry::PyTelemetryAggregator>()?;
+    m.add_class::<telemetry::PyTelemetryAggregatorDb>()?;
     m.add_class::<telemetry::PyInstrumentedEngine>()?;
     // --- Telemetry (new session/phase/ITL/FLOPs classes) ---
     m.add_class::<telemetry::PyTelemetrySample>()?;
@@ -137,6 +139,7 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // --- Learning ---
     m.add_class::<learning::PyHeuristicRouter>()?;
+    m.add_class::<learning::PySpecSearchSessionStore>()?;
     m.add_class::<learning::PyBanditRouterPolicy>()?;
     m.add_class::<learning::PyGRPORouterPolicy>()?;
     m.add_class::<learning::PyOptimizationStore>()?;
@@ -157,6 +160,12 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // --- Sessions ---
     m.add_class::<sessions::PySessionStore>()?;
+    m.add_class::<sessions::PyChannelSessionStore>()?;
+    m.add_class::<tools::PyApprovalStore>()?;
+    m.add_class::<tools::PyDigestStore>()?;
+    m.add_class::<tools::PyAttachmentStore>()?;
+    m.add_class::<tools::PyEmbeddingIndexStore>()?;
+    m.add_class::<tools::PySyncStateStore>()?;
 
     // --- Workflow ---
     m.add_class::<workflow::PyWorkflowGraph>()?;
@@ -177,6 +186,7 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // --- Scheduler ---
     m.add_class::<scheduler::PySchedulerStore>()?;
+    m.add_class::<scheduler::PyTaskStore>()?;
 
     // --- Module-level functions ---
     m.add_function(wrap_pyfunction!(load_config, m)?)?;
@@ -190,6 +200,35 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(templates::load_template, m)?)?;
     m.add_function(wrap_pyfunction!(a2a::parse_a2a_request, m)?)?;
     m.add_function(wrap_pyfunction!(scheduler::parse_cron_next, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::chunk_text, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::chunk_text_tuples, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::chunk_markdown, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::dedupe_chunks, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::reciprocal_rank_fusion, m)?)?;
+    m.add_function(wrap_pyfunction!(storage::reciprocal_rank_fusion_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(security::looks_like_pii, m)?)?;
+    m.add_function(wrap_pyfunction!(security::should_drop_string, m)?)?;
+    m.add_function(wrap_pyfunction!(security::hash_id, m)?)?;
+    m.add_function(wrap_pyfunction!(security::strip_credentials, m)?)?;
+    m.add_function(wrap_pyfunction!(security::safety_redact, m)?)?;
+    m.add_function(wrap_pyfunction!(security::auto_detect_taint_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(security::check_taint_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(tools::parse_patch, m)?)?;
+    m.add_function(wrap_pyfunction!(tools::apply_patch_hunks, m)?)?;
+    m.add_function(wrap_pyfunction!(telemetry::compute_summary_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(learning::score_complexity, m)?)?;
+    m.add_function(wrap_pyfunction!(learning::is_thinking_model, m)?)?;
+    m.add_function(wrap_pyfunction!(learning::adjust_tokens_for_model, m)?)?;
+    m.add_function(wrap_pyfunction!(skills::build_skill_dependency_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(skills::validate_skill_dependencies, m)?)?;
+    m.add_function(wrap_pyfunction!(skills::compute_skill_capability_union, m)?)?;
+    m.add_function(wrap_pyfunction!(skills::classify_skill_trust_tier, m)?)?;
+    m.add_function(wrap_pyfunction!(skills::validate_skill_capabilities, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        skills::has_dangerous_skill_capabilities,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(skills::parse_skill_frontmatter, m)?)?;
 
     Ok(())
 }

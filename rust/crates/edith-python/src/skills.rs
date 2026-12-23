@@ -80,6 +80,69 @@ pub fn load_skill(toml_str: &str) -> PyResult<PySkillManifest> {
     Ok(PySkillManifest { inner: manifest })
 }
 
+#[pyfunction]
+pub fn build_skill_dependency_graph(skills_json: &str) -> PyResult<String> {
+    let skills: std::collections::HashMap<String, openjarvis_skills::SkillDepNode> =
+        serde_json::from_str(skills_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+    let graph = openjarvis_skills::build_dependency_graph(&skills);
+    serde_json::to_string(&graph)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (skills_json, max_depth=5))]
+pub fn validate_skill_dependencies(skills_json: &str, max_depth: usize) -> PyResult<String> {
+    let skills: std::collections::HashMap<String, openjarvis_skills::SkillDepNode> =
+        serde_json::from_str(skills_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+    let res = openjarvis_skills::validate_dependencies(&skills, max_depth);
+    serde_json::to_string(&res)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+}
+
+#[pyfunction]
+pub fn compute_skill_capability_union(skill_name: &str, skills_json: &str) -> PyResult<Vec<String>> {
+    let skills: std::collections::HashMap<String, openjarvis_skills::SkillDepNode> =
+        serde_json::from_str(skills_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+    Ok(openjarvis_skills::compute_capability_union(
+        skill_name, &skills,
+    ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (is_bundled=false, is_workspace=false, has_signature=false, in_index=false))]
+pub fn classify_skill_trust_tier(
+    is_bundled: bool,
+    is_workspace: bool,
+    has_signature: bool,
+    in_index: bool,
+) -> &'static str {
+    openjarvis_skills::classify_trust_tier(is_bundled, is_workspace, has_signature, in_index)
+}
+
+#[pyfunction]
+pub fn validate_skill_capabilities(required: Vec<String>, allowed: Vec<String>) -> Vec<String> {
+    let allowed_set: std::collections::HashSet<String> = allowed.into_iter().collect();
+    openjarvis_skills::validate_capabilities(&required, &allowed_set)
+}
+
+#[pyfunction]
+pub fn has_dangerous_skill_capabilities(required: Vec<String>) -> Vec<String> {
+    openjarvis_skills::has_dangerous_capabilities(&required)
+}
+
+#[pyfunction]
+pub fn parse_skill_frontmatter(frontmatter_json: &str) -> PyResult<String> {
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(frontmatter_json)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+    let parsed = openjarvis_skills::parse_skill_frontmatter(&map)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+    serde_json::to_string(&parsed)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_public_key_hex;

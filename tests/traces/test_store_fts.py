@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -135,7 +136,9 @@ class TestFTS5Search:
         assert store.search("???") == []
 
     def test_search_surfaces_database_errors(self, store):
-        store._conn.execute("DROP TABLE traces_fts")
+        with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+            conn.execute("DROP TABLE traces_fts")
+            conn.commit()
 
         with pytest.raises(sqlite3.OperationalError, match="no such table"):
             store.search("trace")
@@ -153,19 +156,17 @@ class TestFTSDeleteSync:
         store.save(_make_trace("t1", "my private medical question", "the answer"))
         store.save(_make_trace("t2", "an unrelated kitchen question", "other"))
 
-        store._conn.execute("DELETE FROM traces WHERE trace_id = 't1'")
-        store._conn.commit()
-
-        rows = store._conn.execute(
-            "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'medical'"
-        ).fetchall()
-        assert rows == []
-
-        # The surviving trace is untouched.
-        rows = store._conn.execute(
-            "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'kitchen'"
-        ).fetchall()
-        assert len(rows) == 1
+        with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+            conn.execute("DELETE FROM traces WHERE trace_id = 't1'")
+            conn.commit()
+            rows = conn.execute(
+                "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'medical'"
+            ).fetchall()
+            assert rows == []
+            rows = conn.execute(
+                "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'kitchen'"
+            ).fetchall()
+            assert len(rows) == 1
 
     def test_indexed_columns_remain_readable_after_delete(self, store):
         """A stale entry makes reads through the index raise.
@@ -178,12 +179,12 @@ class TestFTSDeleteSync:
         store.save(_make_trace("t1", "first question", "first answer"))
         store.save(_make_trace("t2", "second question", "second answer"))
 
-        store._conn.execute("DELETE FROM traces WHERE trace_id = 't1'")
-        store._conn.commit()
-
-        rows = store._conn.execute(
-            "SELECT query FROM traces_fts WHERE traces_fts MATCH 'question'"
-        ).fetchall()
+        with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+            conn.execute("DELETE FROM traces WHERE trace_id = 't1'")
+            conn.commit()
+            rows = conn.execute(
+                "SELECT query FROM traces_fts WHERE traces_fts MATCH 'question'"
+            ).fetchall()
         assert [r[0] for r in rows] == ["second question"]
 
         # The public search path keeps working too.
@@ -192,25 +193,26 @@ class TestFTSDeleteSync:
     def test_update_of_indexed_column_reindexes(self, store):
         store.save(_make_trace("t1", "original wording", "result"))
 
-        store._conn.execute(
-            "UPDATE traces SET query = 'replacement wording' WHERE trace_id = 't1'"
-        )
-        store._conn.commit()
-
-        assert (
-            store._conn.execute(
-                "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'original'"
-            ).fetchall()
-            == []
-        )
-        assert (
-            len(
-                store._conn.execute(
-                    "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'replacement'"
-                ).fetchall()
+        with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+            conn.execute(
+                "UPDATE traces SET query = 'replacement wording' WHERE trace_id = 't1'"
             )
-            == 1
-        )
+            conn.commit()
+            assert (
+                conn.execute(
+                    "SELECT rowid FROM traces_fts WHERE traces_fts MATCH 'original'"
+                ).fetchall()
+                == []
+            )
+            assert (
+                len(
+                    conn.execute(
+                        "SELECT rowid FROM traces_fts"
+                        " WHERE traces_fts MATCH 'replacement'"
+                    ).fetchall()
+                )
+                == 1
+            )
 
     def test_stale_index_from_an_older_database_is_rebuilt(self, tmp_path):
         """A database written before the triggers existed is repaired on open."""

@@ -159,5 +159,10 @@ def test_no_attachments_no_regression(
     assert store.count() == 1
 
     # No blobs should be stored
-    rows = att_store._conn.execute("SELECT COUNT(*) FROM attachments").fetchone()
+    import contextlib
+    import sqlite3
+
+    db_file = att_store._base_dir / "attachments.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as c:
+        rows = c.execute("SELECT COUNT(*) FROM attachments").fetchone()
     assert rows[0] == 0

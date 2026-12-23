@@ -1,14 +1,11 @@
-"""Document chunking with configurable size and overlap.
-
-Splits text into fixed-size chunks (measured in whitespace-split tokens)
-with a configurable overlap.  Paragraph boundaries are respected when they
-fall within the chunk window.
-"""
+"""Document chunking with configurable size and overlap (Rust-backed)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+from edith._rust_bridge import get_rust_module
 
 
 @dataclass(slots=True)
@@ -49,130 +46,28 @@ class Chunk:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
-def _count_tokens(text: str) -> int:
-    """Approximate token count via whitespace split."""
-    return len(text.split())
-
-
 def chunk_text(
     text: str,
     *,
     source: str = "",
     config: Optional[ChunkConfig] = None,
 ) -> List[Chunk]:
-    """Split *text* into chunks respecting paragraph boundaries.
-
-    Parameters
-    ----------
-    text:
-        The full document text.
-    source:
-        Originating filename or identifier.
-    config:
-        Chunking parameters (uses defaults if ``None``).
-
-    Returns
-    -------
-    List of :class:`Chunk` objects, in order.
-    """
+    """Split *text* into chunks respecting paragraph boundaries via Rust."""
     cfg = config or ChunkConfig()
-    # ``ChunkConfig`` is intentionally mutable for API compatibility. Recheck
-    # here so a caller cannot construct a valid config, mutate it, and enter a
-    # non-progress loop during ingestion.
     cfg.validate()
-
-    if not text or not text.strip():
+    if not text:
         return []
-
-    # Split into paragraphs (double newline)
-    paragraphs = [p for p in text.split("\n\n") if p.strip()]
-
-    chunks: List[Chunk] = []
-    current_tokens: List[str] = []
-    current_offset = 0
-    chunk_start_offset = 0
-    force_final_chunk = False
-
-    def emit_current(consumed_offset: int) -> None:
-        """Emit the buffer and retain a bounded overlap for the next chunk."""
-        nonlocal current_tokens, chunk_start_offset, force_final_chunk
-
-        chunks.append(
-            Chunk(
-                content=" ".join(current_tokens),
-                source=source,
-                offset=chunk_start_offset,
-                index=len(chunks),
-            )
-        )
-
-        # Even a malformed overlap >= chunk_size must leave room for forward
-        # progress and may never make the next chunk exceed the hard bound.
-        keep = min(cfg.chunk_overlap, max(0, len(current_tokens) - 1))
-        current_tokens = current_tokens[-keep:] if keep else []
-        chunk_start_offset = consumed_offset - keep
-        force_final_chunk = False
-
-    for para in paragraphs:
-        para_tokens = para.split()
-        would_overflow = len(current_tokens) + len(para_tokens) > cfg.chunk_size
-
-        # Preserve a paragraph boundary when the buffered paragraph is large
-        # enough to stand alone.  A sub-floor lead-in instead stays attached
-        # to the following text; dropping it was the original #754 bug.
-        preserve_sequence = force_final_chunk
-        if current_tokens and would_overflow:
-            if len(current_tokens) >= cfg.min_chunk_size:
-                emit_current(current_offset)
-            else:
-                preserve_sequence = True
-
-        para_index = 0
-        while para_index < len(para_tokens):
-            capacity = cfg.chunk_size - len(current_tokens)
-            remaining = len(para_tokens) - para_index
-
-            if remaining <= capacity:
-                current_tokens.extend(para_tokens[para_index:])
-                para_index = len(para_tokens)
-                force_final_chunk = preserve_sequence
-                break
-
-            take = capacity
-            remainder = remaining - take
-            overlap = min(cfg.chunk_overlap, max(0, cfg.chunk_size - 1))
-
-            # With no (or a small) configured overlap, a full window can
-            # strand a sub-floor tail.  Rebalance the two windows when both
-            # can satisfy the minimum; otherwise the preservation flag below
-            # keeps the unavoidable short tail rather than losing content.
-            tail_size = overlap + remainder
-            if preserve_sequence and tail_size < cfg.min_chunk_size:
-                shift = cfg.min_chunk_size - tail_size
-                if len(current_tokens) + take - shift >= cfg.min_chunk_size:
-                    take -= shift
-
-            current_tokens.extend(para_tokens[para_index : para_index + take])
-            para_index += take
-            emit_current(current_offset + para_index)
-            force_final_chunk = preserve_sequence
-
-        current_offset += len(para_tokens)
-
-    # The buffer contains new document content, even when it also retains an
-    # overlap. The minimum guides boundary selection; it must not discard a
-    # short final paragraph or the end of an oversized paragraph (#754).
-    if current_tokens:
-        chunks.append(
-            Chunk(
-                content=" ".join(current_tokens),
-                source=source,
-                offset=chunk_start_offset,
-                index=len(chunks),
-            )
-        )
-
-    return chunks
+    items = get_rust_module().chunk_text_tuples(
+        text,
+        source,
+        cfg.chunk_size,
+        cfg.chunk_overlap,
+        cfg.min_chunk_size,
+    )
+    return [
+        Chunk(content=content, source=source, offset=offset, index=idx)
+        for content, offset, idx in items
+    ]
 
 
 __all__ = ["Chunk", "ChunkConfig", "chunk_text"]

@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-import re
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
 
+from edith._rust_bridge import get_rust_module
 from edith.core.registry import ToolRegistry
 from edith.core.types import ToolResult
 from edith.tools._stubs import BaseTool, ToolSpec
-
-# ---------------------------------------------------------------------------
-# Hunk / patch parsing helpers
-# ---------------------------------------------------------------------------
-
-_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 @dataclass
@@ -31,156 +26,34 @@ class _Hunk:
 
 
 def _parse_patch(patch_text: str) -> tuple[Optional[str], List[_Hunk], bool]:
-    """Parse a unified diff string into a target path, list of hunks, and creation flag.
-
-    Returns
-    -------
-    (path, hunks, is_creation)
-        *path* is extracted from the ``+++ b/...`` header if present, or
-        ``None`` if no header is found.  *hunks* is a list of ``_Hunk``
-        objects.  *is_creation* indicates an explicit ``/dev/null`` source.
-
-    Raises
-    ------
-    ValueError
-        If the patch text contains no valid hunks or is malformed.
-    """
-    lines = patch_text.splitlines(keepends=True)
-    target_path: Optional[str] = None
-    hunks: List[_Hunk] = []
-    current_hunk: Optional[_Hunk] = None
-    is_dev_null_source = False
-
-    for raw_line in lines:
-        line = raw_line.rstrip("\n\r")
-
-        # Check source path from --- header
-        if line.startswith("--- "):
-            source_part = line[4:].strip().split("\t")[0].strip()
-            if source_part.startswith(("a/", "b/")):
-                source_part = source_part[2:]
-            if source_part in ("/dev/null", "dev/null"):
-                is_dev_null_source = True
-            continue
-
-        # Detect target path from +++ header
-        if line.startswith("+++ "):
-            path_part = line[4:].strip().split("\t")[0].strip()
-            # Strip leading b/ or a/ prefix (git-style)
-            if path_part.startswith(("b/", "a/")):
-                path_part = path_part[2:]
-            # Ignore /dev/null (file deletion)
-            if path_part not in ("/dev/null", "dev/null"):
-                target_path = path_part
-            continue
-
-        # Hunk header
-        m = _HUNK_HEADER_RE.match(line)
-        if m:
-            current_hunk = _Hunk(
-                old_start=int(m.group(1)),
-                old_count=int(m.group(2)) if m.group(2) is not None else 1,
-                new_start=int(m.group(3)),
-                new_count=int(m.group(4)) if m.group(4) is not None else 1,
-            )
-            hunks.append(current_hunk)
-            continue
-
-        # Hunk body lines: context, additions, removals
-        if current_hunk is not None:
-            if line.startswith((" ", "+", "-")):
-                current_hunk.lines.append(line)
-            elif line == "\\ No newline at end of file":
-                # Informational — skip
-                continue
-            # Blank line inside a hunk counts as context (space-prefixed)
-            # but some diffs omit the leading space for empty context lines.
-            elif line == "":
-                current_hunk.lines.append(" ")
-
-    if not hunks:
-        raise ValueError("No hunks found in patch")
-
-    return target_path, hunks, is_dev_null_source
+    """Parse a unified diff string via Rust ``parse_patch``."""
+    data = json.loads(get_rust_module().parse_patch(patch_text))
+    hunks = [
+        _Hunk(
+            old_start=int(h["old_start"]),
+            old_count=int(h["old_count"]),
+            new_start=int(h["new_start"]),
+            new_count=int(h["new_count"]),
+            lines=list(h["lines"]),
+        )
+        for h in data["hunks"]
+    ]
+    return data.get("target_path"), hunks, bool(data.get("is_creation", False))
 
 
 def _apply_hunks(original: str, hunks: List[_Hunk], eol: Optional[str] = None) -> str:
-    """Apply parsed hunks to the original file content.
-
-    Raises
-    ------
-    ValueError
-        If a context or removal line does not match the original file.
-    """
-    if eol is None:
-        eol = "\r\n" if "\r\n" in original else "\n"
-
-    orig_lines = original.splitlines(keepends=True)
-    # Normalise: ensure every line ends with newline for matching purposes
-    # (we'll reconstruct exactly later)
-
-    # We work in 1-indexed line numbers to match diff convention.
-    # offset tracks cumulative shift from insertions/removals.
-    offset = 0
-
-    for hunk_idx, hunk in enumerate(hunks):
-        # Position in orig_lines (0-indexed).
-        # Empty old ranges describe an insertion boundary after old_start
-        # lines. Other ranges identify their first line using 1-based numbers.
-        pos = (hunk.old_start if hunk.old_count == 0 else hunk.old_start - 1) + offset
-        new_lines: List[str] = []
-        check_pos = pos
-
-        for diff_line in hunk.lines:
-            tag = diff_line[0]
-            content = diff_line[1:]
-
-            if tag == " ":
-                # Context line — must match original
-                if check_pos >= len(orig_lines):
-                    raise ValueError(
-                        f"Hunk {hunk_idx + 1}: context line beyond end of file"
-                        f" (line {check_pos + 1})"
-                    )
-                orig_content = orig_lines[check_pos].rstrip("\n\r")
-                if orig_content != content:
-                    raise ValueError(
-                        f"Hunk {hunk_idx + 1}: context mismatch at"
-                        f" line {check_pos + 1}:"
-                        f" expected {content!r},"
-                        f" got {orig_content!r}"
-                    )
-                new_lines.append(orig_lines[check_pos])
-                check_pos += 1
-
-            elif tag == "-":
-                # Removal — verify the line matches before removing
-                if check_pos >= len(orig_lines):
-                    raise ValueError(
-                        f"Hunk {hunk_idx + 1}: removal line beyond end of file"
-                        f" (line {check_pos + 1})"
-                    )
-                orig_content = orig_lines[check_pos].rstrip("\n\r")
-                if orig_content != content:
-                    raise ValueError(
-                        f"Hunk {hunk_idx + 1}: removal mismatch at"
-                        f" line {check_pos + 1}:"
-                        f" expected {content!r},"
-                        f" got {orig_content!r}"
-                    )
-                check_pos += 1
-                # Do NOT append — line is removed
-
-            elif tag == "+":
-                # Addition
-                new_lines.append(content + eol)
-
-        # Splice the new lines into orig_lines
-        consumed = check_pos - pos
-        orig_lines[pos : pos + consumed] = new_lines
-        offset += len(new_lines) - consumed
-
-    return "".join(orig_lines)
+    """Apply parsed hunks to the original file content via Rust."""
+    payload = [
+        {
+            "old_start": h.old_start,
+            "old_count": h.old_count,
+            "new_start": h.new_start,
+            "new_count": h.new_count,
+            "lines": h.lines,
+        }
+        for h in hunks
+    ]
+    return str(get_rust_module().apply_patch_hunks(original, json.dumps(payload), eol))
 
 
 # ---------------------------------------------------------------------------

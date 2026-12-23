@@ -22,10 +22,15 @@ pub const GPU_PEAK_TFLOPS: &[(&str, f64)] = &[
 /// Approximate parameter counts (billions) for common models.
 pub const MODEL_PARAMS: &[(&str, f64)] = &[
     ("qwen3:8b", 8.0),
+    ("qwen3:0.6b", 0.6),
+    ("qwen3:4b", 4.0),
     ("llama-3.1-70b", 70.0),
     ("llama-3.1-8b", 8.0),
     ("mistral-7b", 7.0),
     ("mixtral-8x7b", 47.0),
+    ("afm-3-core-advanced", 4.0),
+    ("afm-3-core", 3.0),
+    ("afm-3", 3.0),
     ("gpt-4o", 200.0),
     ("claude-opus", 137.0),
     ("gemini-pro", 137.0),
@@ -122,6 +127,11 @@ pub fn compute_mfu(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -
     let theoretical_flops = peak_flops_per_sec * duration_s;
 
     flops / theoretical_flops
+}
+
+/// Compute Model FLOPs Utilization as a percentage (0..100+%), matching Python `compute_mfu`.
+pub fn compute_mfu_pct(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -> f64 {
+    compute_mfu(flops, duration_s, gpu_name, num_gpus) * 100.0
 }
 
 #[cfg(test)]

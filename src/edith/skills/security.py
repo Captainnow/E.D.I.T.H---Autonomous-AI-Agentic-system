@@ -1,10 +1,11 @@
-"""Skill security — capability validation and trust tiers."""
+"""Skill security — capability validation and trust tiers (Rust-backed)."""
 
 from __future__ import annotations
 
 from enum import Enum
 from typing import List, Set
 
+from edith._rust_bridge import get_rust_module
 from edith.skills.types import SkillManifest
 
 DANGEROUS_CAPABILITIES: frozenset[str] = frozenset(
@@ -28,32 +29,33 @@ def classify_trust_tier(
     has_signature: bool = False,
     in_index: bool = False,
 ) -> TrustTier:
-    """Return the trust tier for a skill based on its provenance.
-
-    Priority (highest to lowest): bundled > workspace > indexed > unreviewed.
-    """
-    if is_bundled:
-        return TrustTier.BUNDLED
-    if is_workspace:
-        return TrustTier.WORKSPACE
-    if has_signature and in_index:
-        return TrustTier.INDEXED
-    return TrustTier.UNREVIEWED
+    """Return the trust tier for a skill based on its provenance via Rust."""
+    tier = get_rust_module().classify_skill_trust_tier(
+        bool(is_bundled),
+        bool(is_workspace),
+        bool(has_signature),
+        bool(in_index),
+    )
+    return TrustTier(tier)
 
 
 def validate_capabilities(manifest: SkillManifest, allowed: Set[str]) -> List[str]:
-    """Return a list of capabilities required by *manifest* that are not in *allowed*.
-
-    An empty list means the manifest is fully authorized.
-    """
-    return [cap for cap in manifest.required_capabilities if cap not in allowed]
+    """Return capabilities required by *manifest* not present in *allowed*."""
+    return list(
+        get_rust_module().validate_skill_capabilities(
+            list(manifest.required_capabilities),
+            list(allowed),
+        )
+    )
 
 
 def has_dangerous_capabilities(manifest: SkillManifest) -> List[str]:
-    """Return the subset of *manifest*'s required capabilities that are dangerous."""
-    return [
-        cap for cap in manifest.required_capabilities if cap in DANGEROUS_CAPABILITIES
-    ]
+    """Return dangerous capabilities required by *manifest* via Rust."""
+    return list(
+        get_rust_module().has_dangerous_skill_capabilities(
+            list(manifest.required_capabilities)
+        )
+    )
 
 
 __all__ = [

@@ -8,9 +8,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Deque, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
+
+from edith._rust_bridge import get_rust_module
 
 if TYPE_CHECKING:
     from edith.telemetry.energy_monitor import EnergyMonitor
@@ -37,43 +38,60 @@ class TelemetrySample:
 
 
 class _PythonRingBuffer:
-    """Pure-Python fallback ring buffer."""
+    """Rust-backed ring buffer wrapper (TelemetrySessionCore)."""
 
     def __init__(self, capacity: int = 100_000):
-        self._data: Deque[TelemetrySample] = deque(maxlen=capacity)
+        self._rust = get_rust_module()
+        self._core = self._rust.TelemetrySessionCore(capacity=capacity)
 
     def push(self, sample: TelemetrySample) -> None:
-        self._data.append(sample)
+        self._core.add_sample(
+            self._rust.TelemetrySample(
+                timestamp_ns=sample.timestamp_ns,
+                gpu_power_w=sample.gpu_power_w,
+                cpu_power_w=sample.cpu_power_w,
+                ane_power_w=sample.ane_power_w,
+                soc_power_w=sample.soc_power_w,
+                gpu_energy_j=sample.gpu_energy_j,
+                cpu_energy_j=sample.cpu_energy_j,
+                ane_energy_j=sample.ane_energy_j,
+                soc_energy_j=sample.soc_energy_j,
+                gpu_util_pct=sample.gpu_util_pct,
+                gpu_temp_c=sample.gpu_temp_c,
+                gpu_mem_gb=sample.gpu_mem_gb,
+            )
+        )
 
     def window(self, start_ns: int, end_ns: int) -> List[TelemetrySample]:
-        return [s for s in self._data if start_ns <= s.timestamp_ns <= end_ns]
+        return [
+            TelemetrySample(
+                timestamp_ns=s.timestamp_ns,
+                gpu_power_w=s.gpu_power_w,
+                cpu_power_w=s.cpu_power_w,
+                ane_power_w=s.ane_power_w,
+                soc_power_w=s.soc_power_w,
+                gpu_energy_j=s.gpu_energy_j,
+                cpu_energy_j=s.cpu_energy_j,
+                ane_energy_j=s.ane_energy_j,
+                soc_energy_j=s.soc_energy_j,
+                gpu_util_pct=s.gpu_util_pct,
+                gpu_temp_c=s.gpu_temp_c,
+                gpu_mem_gb=s.gpu_mem_gb,
+            )
+            for s in self._core.window(start_ns, end_ns)
+        ]
 
     def compute_energy_delta(self, start_ns: int, end_ns: int) -> tuple[float, float]:
-        samples = self.window(start_ns, end_ns)
-        if len(samples) < 2:
-            return (0.0, 0.0)
-        # Trapezoidal integration over power samples
-        gpu_j = 0.0
-        cpu_j = 0.0
-        for i in range(1, len(samples)):
-            dt = (samples[i].timestamp_ns - samples[i - 1].timestamp_ns) / 1e9
-            gpu_j += 0.5 * (samples[i - 1].gpu_power_w + samples[i].gpu_power_w) * dt
-            cpu_j += 0.5 * (samples[i - 1].cpu_power_w + samples[i].cpu_power_w) * dt
-        return (gpu_j, cpu_j)
+        return self._core.compute_energy_delta(start_ns, end_ns)
 
     def compute_avg_power(self, start_ns: int, end_ns: int) -> tuple[float, float]:
-        samples = self.window(start_ns, end_ns)
-        if not samples:
-            return (0.0, 0.0)
-        gpu_avg = sum(s.gpu_power_w for s in samples) / len(samples)
-        cpu_avg = sum(s.cpu_power_w for s in samples) / len(samples)
-        return (gpu_avg, cpu_avg)
+        return self._core.compute_avg_power(start_ns, end_ns)
 
     def clear(self) -> None:
-        self._data.clear()
+        self._core.clear()
 
     def __len__(self) -> int:
-        return len(self._data)
+        return self._core.len()
 
 
 class TelemetrySession:

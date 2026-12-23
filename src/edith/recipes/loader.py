@@ -10,15 +10,12 @@ and carries a ``kind`` that determines its lifecycle:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-
+from edith._rust_bridge import get_rust_module
 from edith.core.paths import get_config_dir
 
 # Built-in recipes directory (package data)
@@ -159,40 +156,49 @@ class Recipe:
 
 
 def load_recipe(path: str | Path) -> Recipe:
-    """Load a recipe from a TOML file.
-
-    Supports the unified format with ``[recipe]``, ``[intelligence]``,
-    ``[engine]``, ``[agent]``, ``[learning]``, ``[eval]``, ``[schedule]``,
-    and ``[channels]`` sections.  Also auto-detects legacy operator manifests
-    that use ``[operator]`` as the top-level key.
-
-    Raises:
-        FileNotFoundError: If *path* does not exist.
-    """
+    """Load a recipe from a TOML file using the Rust parser."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Recipe file not found: {path}")
 
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
+    rust_recipe = get_rust_module().load_recipe(path.read_text(encoding="utf-8"))
+    data = json.loads(rust_recipe.to_json())
 
-    # Auto-detect legacy operator manifests ([operator] key)
-    if "operator" in data and "recipe" not in data:
-        return _load_operator_as_recipe(path, data)
+    # Raw TOML sections preserved at top level by Rust serde flatten
+    known_keys = {
+        "name",
+        "description",
+        "version",
+        "kind",
+        "model",
+        "quantization",
+        "provider",
+        "engine_key",
+        "agent_type",
+        "max_turns",
+        "temperature",
+        "max_tokens",
+        "tools",
+        "system_prompt",
+        "routing_policy",
+        "agent_policy",
+        "eval_suites",
+        "eval_benchmarks",
+        "schedule_type",
+        "schedule_value",
+        "channels",
+        "required_capabilities",
+    }
+    raw = {k: v for k, v in data.items() if k not in known_keys}
+    agent_sec = raw.get("agent", {}) if isinstance(raw.get("agent"), dict) else {}
+    eval_sec = raw.get("eval", {}) if isinstance(raw.get("eval"), dict) else {}
+    op_sec = raw.get("operator", {}) if isinstance(raw.get("operator"), dict) else {}
+    op_agent = op_sec.get("agent", {}) if isinstance(op_sec.get("agent"), dict) else {}
 
-    recipe_sec = data.get("recipe", {})
-    intel_sec = data.get("intelligence", {})
-    engine_sec = data.get("engine", {})
-    agent_sec = data.get("agent", {})
-    learning_sec = data.get("learning", {})
-    eval_sec = data.get("eval", {})
-    schedule_sec = data.get("schedule", {})
-    channels_sec = data.get("channels", {})
-
-    system_prompt = agent_sec.get("system_prompt")
-    system_prompt_path = agent_sec.get("system_prompt_path")
-
-    # Resolve external prompt relative to TOML file
+    system_prompt = data.get("system_prompt")
+    system_prompt_path = agent_sec.get("system_prompt_path") or op_agent.get(
+        "system_prompt_path", op_sec.get("system_prompt_path")
+    )
     if not system_prompt and system_prompt_path:
         prompt_p = Path(system_prompt_path)
         if not prompt_p.is_absolute():
@@ -201,76 +207,44 @@ def load_recipe(path: str | Path) -> Recipe:
             system_prompt = prompt_p.read_text(encoding="utf-8")
             system_prompt_path = str(prompt_p)
 
-    kind = recipe_sec.get("kind", "discrete")
-    if schedule_sec and kind == "discrete":
-        kind = "operator"
+    # Rust's #[serde(flatten)] raw map shares the "channels" key with the
+    # [channels] TOML section table, so handle both shapes cleanly.
+    raw_channels = data.get("channels")
+    if isinstance(raw_channels, dict):
+        channels = list(raw_channels.get("output") or [])
+    else:
+        channels = list(raw_channels or [])
+    if isinstance(raw_channels, dict):
+        raw["channels"] = raw_channels
 
     return Recipe(
-        name=recipe_sec.get("name", path.stem),
-        description=recipe_sec.get("description", ""),
-        version=recipe_sec.get("version", "0.1.0"),
-        kind=kind,
-        model=intel_sec.get("model"),
-        quantization=intel_sec.get("quantization"),
-        provider=intel_sec.get("provider") or engine_sec.get("provider"),
-        engine_key=engine_sec.get("key"),
-        agent_type=agent_sec.get("type"),
-        max_turns=agent_sec.get("max_turns"),
-        temperature=agent_sec.get("temperature"),
-        tools=agent_sec.get("tools", []),
+        name=data.get("name") or path.stem,
+        description=data.get("description") or "",
+        version=data.get("version") or "0.1.0",
+        kind=data.get("kind") or "discrete",
+        model=data.get("model"),
+        quantization=data.get("quantization"),
+        provider=data.get("provider"),
+        engine_key=data.get("engine_key"),
+        agent_type=data.get("agent_type"),
+        max_turns=data.get("max_turns"),
+        temperature=data.get("temperature"),
+        max_tokens=data.get("max_tokens"),
+        tools=list(data.get("tools") or []),
         system_prompt=system_prompt,
-        system_prompt_path=system_prompt_path,
-        routing_policy=learning_sec.get("routing"),
-        agent_policy=learning_sec.get("agent"),
-        eval_suites=eval_sec.get("suites", []),
-        eval_benchmarks=eval_sec.get("benchmarks", []),
+        system_prompt_path=system_prompt_path or None,
+        routing_policy=data.get("routing_policy"),
+        agent_policy=data.get("agent_policy"),
+        eval_suites=list(data.get("eval_suites") or []),
+        eval_benchmarks=list(data.get("eval_benchmarks") or []),
         eval_backend=eval_sec.get("backend"),
         eval_max_samples=eval_sec.get("max_samples"),
         eval_judge_model=eval_sec.get("judge_model"),
-        schedule_type=schedule_sec.get("type"),
-        schedule_value=str(schedule_sec["value"]) if "value" in schedule_sec else None,
-        channels=channels_sec.get("output", []),
-        required_capabilities=recipe_sec.get("required_capabilities", []),
-        raw=data,
-    )
-
-
-def _load_operator_as_recipe(path: Path, data: Dict[str, Any]) -> Recipe:
-    """Convert a legacy ``[operator]`` manifest into a Recipe."""
-    op = data["operator"]
-    agent_data = op.get("agent", {})
-    schedule = op.get("schedule", {})
-
-    system_prompt = agent_data.get("system_prompt", op.get("system_prompt", ""))
-    system_prompt_path = agent_data.get(
-        "system_prompt_path",
-        op.get("system_prompt_path", ""),
-    )
-    if not system_prompt and system_prompt_path:
-        prompt_p = Path(system_prompt_path)
-        if not prompt_p.is_absolute():
-            prompt_p = path.parent / prompt_p
-        if prompt_p.exists():
-            system_prompt = prompt_p.read_text(encoding="utf-8")
-            system_prompt_path = str(prompt_p)
-
-    sched_type = schedule.get("type", op.get("schedule_type", "interval"))
-    sched_value = schedule.get("value", op.get("schedule_value", "300"))
-
-    return Recipe(
-        name=op.get("name", path.stem),
-        description=op.get("description", ""),
-        version=op.get("version", "0.1.0"),
-        kind="operator",
-        tools=agent_data.get("tools", op.get("tools", [])),
-        system_prompt=system_prompt or None,
-        system_prompt_path=system_prompt_path or None,
-        max_turns=agent_data.get("max_turns", op.get("max_turns", 20)),
-        temperature=agent_data.get("temperature", op.get("temperature", 0.3)),
-        schedule_type=sched_type,
-        schedule_value=str(sched_value),
-        required_capabilities=op.get("required_capabilities", []),
-        raw=data,
+        schedule_type=data.get("schedule_type"),
+        schedule_value=data.get("schedule_value"),
+        channels=channels,
+        required_capabilities=list(data.get("required_capabilities") or []),
+        raw=raw,
     )
 
 

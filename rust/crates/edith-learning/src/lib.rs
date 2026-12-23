@@ -5,6 +5,7 @@
 pub mod agent_advisor;
 pub mod agent_evolver;
 pub mod bandit;
+pub mod complexity;
 pub mod grpo;
 pub mod heuristic;
 pub mod heuristic_reward;
@@ -16,6 +17,7 @@ pub mod reward;
 pub mod router_enum;
 pub mod sft_policy;
 pub mod skill_discovery;
+pub mod spec_search_store;
 pub mod trace_policy;
 pub mod training_data;
 pub mod traits;
@@ -23,6 +25,10 @@ pub mod traits;
 pub use agent_advisor::{AgentAdvisorPolicy, Recommendation, TraceInfo};
 pub use agent_evolver::{AgentConfigEvolver, AgentConfigRecommendation, EvolutionTraceData};
 pub use bandit::BanditRouterPolicy;
+pub use complexity::{
+    adjust_tokens_for_model, is_thinking_model, score_complexity, ComplexityResult,
+    ComplexitySignals,
+};
 pub use grpo::GRPORouterPolicy;
 pub use heuristic::HeuristicRouter;
 pub use heuristic_reward::HeuristicRewardFunction;
@@ -35,6 +41,7 @@ pub use reward::{AdaptiveRewardWeights, MultiObjectiveReward, Normalizers, Rewar
 pub use router_enum::RouterPolicyEnum;
 pub use sft_policy::SFTRouterPolicy;
 pub use skill_discovery::{DiscoveredSkill, SkillDiscovery};
+pub use spec_search_store::{SpecSearchOutcomeRow, SpecSearchSessionRow, SpecSearchSessionStore};
 pub use trace_policy::{classify_query, TraceDrivenPolicy};
 pub use training_data::{AgentConfigPair, MinerTraceData, RoutingRecommendation, SFTPair, TrainingDataMiner};
 pub use traits::{LearningPolicy, RouterPolicy};

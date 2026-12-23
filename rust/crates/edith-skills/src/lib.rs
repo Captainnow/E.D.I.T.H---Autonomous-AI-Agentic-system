@@ -1,5 +1,14 @@
 //! EDITH Skills — skill manifests, execution results, and signature verification.
 
+pub mod dependency;
+pub mod parser;
+pub use dependency::{
+    build_dependency_graph, classify_trust_tier, compute_capability_union,
+    has_dangerous_capabilities, validate_capabilities, validate_dependencies,
+    DependencyValidation, SkillDepNode, DANGEROUS_CAPABILITIES,
+};
+pub use parser::{parse_skill_frontmatter, ParsedSkillFrontmatter};
+
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

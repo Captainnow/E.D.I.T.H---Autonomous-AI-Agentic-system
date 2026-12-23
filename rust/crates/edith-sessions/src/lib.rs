@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod channel_store;
+pub use channel_store::{ChannelSession, ChannelSessionStore, NotificationTarget};
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -126,8 +129,8 @@ impl SessionStore {
         }
     }
 
-    /// Look up an existing session for the (channel, channel_user_id) pair,
-    /// or create a fresh one.
+    /// Look up an active session by (channel, channel_user_id) or user_id,
+    /// respecting `max_age_hours`, or create a fresh one.
     pub fn get_or_create(
         &self,
         user_id: &str,
@@ -135,22 +138,40 @@ impl SessionStore {
         channel_user_id: &str,
         display_name: &str,
     ) -> Session {
-        let existing: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT session_id FROM channel_links
-                 WHERE channel = ?1 AND channel_user_id = ?2",
-                params![channel, channel_user_id],
-                |row| row.get(0),
-            )
-            .ok();
+        let now = now_secs();
+        let existing: Option<(String, f64)> = if !channel.is_empty() && !channel_user_id.is_empty() {
+            self.conn
+                .query_row(
+                    "SELECT s.session_id, s.last_activity
+                     FROM channel_links c
+                     JOIN sessions s ON s.session_id = c.session_id
+                     WHERE c.channel = ?1 AND c.channel_user_id = ?2
+                     ORDER BY s.last_activity DESC LIMIT 1",
+                    params![channel, channel_user_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok()
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT session_id, last_activity
+                     FROM sessions
+                     WHERE user_id = ?1
+                     ORDER BY last_activity DESC LIMIT 1",
+                    params![user_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok()
+        };
 
-        if let Some(sid) = existing {
-            return self.load_session(&sid);
+        if let Some((sid, last_activity)) = existing {
+            let age_hours = (now - last_activity) / 3600.0;
+            if age_hours <= self.max_age_hours {
+                return self.load_session(&sid);
+            }
         }
 
         let session_id = uuid::Uuid::new_v4().to_string();
-        let now = now_secs();
 
         self.conn
             .execute(
@@ -160,15 +181,51 @@ impl SessionStore {
             )
             .expect("insert session");
 
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO channel_links (session_id, channel, channel_user_id)
-                 VALUES (?1, ?2, ?3)",
-                params![session_id, channel, channel_user_id],
-            )
-            .expect("insert channel link");
+        if !channel.is_empty() && !channel_user_id.is_empty() {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO channel_links (session_id, channel, channel_user_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![session_id, channel, channel_user_id],
+                )
+                .expect("insert channel link");
+        }
 
         self.load_session(&session_id)
+    }
+
+    /// Persist a single message with optional JSON metadata and optional auto-consolidation.
+    pub fn save_message_ext(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        channel: &str,
+        metadata_json: &str,
+        auto_consolidate: bool,
+    ) -> Result<(), String> {
+        let now = now_secs();
+
+        self.conn
+            .execute(
+                "INSERT INTO session_messages (session_id, role, content, channel, timestamp, metadata_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![session_id, role, content, channel, now, metadata_json],
+            )
+            .map_err(|e| e.to_string())?;
+
+        self.conn
+            .execute(
+                "UPDATE sessions SET last_activity = ?1 WHERE session_id = ?2",
+                params![now, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        if auto_consolidate {
+            self.consolidate(session_id);
+        }
+
+        Ok(())
     }
 
     /// Persist a single message into a session.

@@ -1,18 +1,17 @@
-"""Session management — cross-channel persistent sessions.
+"""Session management — cross-channel persistent sessions (Rust SQLite backend).
 
-Supports consolidation and decay.
+Supports consolidation, decay, and cross-channel user linking.
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from edith._rust_bridge import get_rust_module
 from edith.core.config import DEFAULT_CONFIG_DIR
 
 
@@ -22,17 +21,14 @@ class SessionIdentity:
 
     user_id: str
     display_name: str = ""
-    # channel_type -> channel_user_id
-    channel_ids: Dict[str, str] = field(
-        default_factory=dict,
-    )
+    channel_ids: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class SessionMessage:
     """A single message within a session."""
 
-    role: str  # "user" | "assistant" | "system"
+    role: str
     content: str
     channel: str = ""
     timestamp: float = 0.0
@@ -62,8 +58,39 @@ class Session:
         self.last_activity = time.time()
 
 
+def _session_from_dict(data: Dict[str, Any]) -> Session:
+    ident_raw = data.get("identity")
+    identity = (
+        SessionIdentity(
+            user_id=ident_raw.get("user_id", ""),
+            display_name=ident_raw.get("display_name", ""),
+            channel_ids=dict(ident_raw.get("channel_ids", {})),
+        )
+        if ident_raw
+        else None
+    )
+    messages = [
+        SessionMessage(
+            role=m.get("role", ""),
+            content=m.get("content", ""),
+            channel=m.get("channel", ""),
+            timestamp=float(m.get("timestamp", 0.0)),
+            metadata=dict(m.get("metadata", {})),
+        )
+        for m in data.get("messages", [])
+    ]
+    return Session(
+        session_id=data.get("session_id", ""),
+        identity=identity,
+        messages=messages,
+        created_at=float(data.get("created_at", 0.0)),
+        last_activity=float(data.get("last_activity", 0.0)),
+        metadata=dict(data.get("metadata", {})),
+    )
+
+
 class SessionStore:
-    """SQLite-backed session persistence with consolidation and decay."""
+    """Rust SQLite-backed session persistence with consolidation and decay."""
 
     def __init__(
         self,
@@ -74,38 +101,13 @@ class SessionStore:
     ) -> None:
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._max_age_hours = max_age_hours
         self._consolidation_threshold = consolidation_threshold
-        self._create_tables()
-
-    def _create_tables(self) -> None:
-        self._conn.executescript("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id    TEXT PRIMARY KEY,
-                user_id       TEXT,
-                display_name  TEXT DEFAULT '',
-                channel_ids   TEXT DEFAULT '{}',
-                created_at    REAL,
-                last_activity REAL,
-                metadata      TEXT DEFAULT '{}'
-            );
-            CREATE TABLE IF NOT EXISTS session_messages (
-                id         INTEGER PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                channel    TEXT DEFAULT '',
-                timestamp  REAL,
-                metadata   TEXT DEFAULT '{}',
-                FOREIGN KEY (session_id) REFERENCES sessions(session_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session
-                ON session_messages(session_id);
-            CREATE INDEX IF NOT EXISTS idx_sessions_user
-                ON sessions(user_id);
-        """)
-        self._conn.commit()
+        self._rust = get_rust_module().SessionStore(
+            str(self._db_path),
+            float(max_age_hours),
+            int(consolidation_threshold),
+        )
 
     def get_or_create(
         self,
@@ -115,86 +117,9 @@ class SessionStore:
         channel_user_id: str = "",
         display_name: str = "",
     ) -> Session:
-        """Get existing session for user or create a new one."""
-        row = self._conn.execute(
-            "SELECT session_id, user_id, display_name,"
-            " channel_ids, created_at, last_activity,"
-            " metadata "
-            "FROM sessions WHERE user_id = ?"
-            " ORDER BY last_activity DESC LIMIT 1",
-            (user_id,),
-        ).fetchone()
-
-        if row:
-            session_id = row[0]
-            # Check age
-            age_hours = (time.time() - (row[5] or 0)) / 3600
-            if age_hours > self._max_age_hours:
-                # Session expired, create new
-                return self._create_session(
-                    user_id,
-                    channel,
-                    channel_user_id,
-                    display_name,
-                )
-
-            channel_ids = json.loads(row[3]) if row[3] else {}
-            if channel and channel_user_id:
-                channel_ids[channel] = channel_user_id
-                self._conn.execute(
-                    "UPDATE sessions SET channel_ids = ?,"
-                    " last_activity = ?"
-                    " WHERE session_id = ?",
-                    (json.dumps(channel_ids), time.time(), session_id),
-                )
-                self._conn.commit()
-
-            # Load messages
-            messages = self._load_messages(session_id)
-
-            return Session(
-                session_id=session_id,
-                identity=SessionIdentity(
-                    user_id=row[1],
-                    display_name=row[2] or display_name,
-                    channel_ids=channel_ids,
-                ),
-                messages=messages,
-                created_at=row[4] or 0.0,
-                last_activity=row[5] or 0.0,
-                metadata=json.loads(row[6]) if row[6] else {},
-            )
-
-        return self._create_session(user_id, channel, channel_user_id, display_name)
-
-    def _create_session(
-        self,
-        user_id: str,
-        channel: str,
-        channel_user_id: str,
-        display_name: str,
-    ) -> Session:
-        session_id = uuid.uuid4().hex[:16]
-        now = time.time()
-        channel_ids = {channel: channel_user_id} if channel and channel_user_id else {}
-        self._conn.execute(
-            "INSERT INTO sessions (session_id, user_id,"
-            " display_name, channel_ids,"
-            " created_at, last_activity) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, user_id, display_name, json.dumps(channel_ids), now, now),
-        )
-        self._conn.commit()
-        return Session(
-            session_id=session_id,
-            identity=SessionIdentity(
-                user_id=user_id,
-                display_name=display_name,
-                channel_ids=channel_ids,
-            ),
-            created_at=now,
-            last_activity=now,
-        )
+        """Get existing active session for user/channel or create a new one."""
+        raw = self._rust.get_or_create(user_id, channel, channel_user_id, display_name)
+        return _session_from_dict(json.loads(raw))
 
     def save_message(
         self,
@@ -205,101 +130,31 @@ class SessionStore:
         channel: str = "",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Persist a message to a session."""
-        self._conn.execute(
-            "INSERT INTO session_messages"
-            " (session_id, role, content,"
-            " channel, timestamp, metadata) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                session_id,
-                role,
-                content,
-                channel,
-                time.time(),
-                json.dumps(metadata or {}),
-            ),
+        """Persist a message to a session and auto-consolidate when over threshold."""
+        self._rust.save_message_ext(
+            session_id,
+            role,
+            content,
+            channel,
+            json.dumps(metadata or {}),
+            True,
         )
-        self._conn.execute(
-            "UPDATE sessions SET last_activity = ? WHERE session_id = ?",
-            (time.time(), session_id),
-        )
-        self._conn.commit()
-
-        # Check if consolidation is needed
-        count = self._conn.execute(
-            "SELECT COUNT(*) FROM session_messages WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()[0]
-        if count > self._consolidation_threshold:
-            self.consolidate(session_id)
 
     def consolidate(self, session_id: str) -> None:
-        """Consolidate old messages: summarize oldest half, keep recent half."""
-        messages = self._load_messages(session_id)
-        if len(messages) <= self._consolidation_threshold // 2:
-            return
-
-        split = len(messages) // 2
-        old_messages = messages[:split]
-
-        # Create summary of old messages
-        summary_parts = []
-        for msg in old_messages[:10]:  # summarize first 10 of old batch
-            summary_parts.append(f"[{msg.role}] {msg.content[:100]}")
-        summary = "Session history summary:\n" + "\n".join(summary_parts)
-
-        # Delete old messages
-        oldest_ts = old_messages[-1].timestamp if old_messages else 0
-        self._conn.execute(
-            "DELETE FROM session_messages WHERE session_id = ? AND timestamp <= ?",
-            (session_id, oldest_ts),
-        )
-        # Insert summary as system message
-        self._conn.execute(
-            "INSERT INTO session_messages"
-            " (session_id, role, content,"
-            " channel, timestamp) "
-            "VALUES (?, 'system', ?, '', ?)",
-            (session_id, summary, time.time()),
-        )
-        self._conn.commit()
+        """Consolidate old messages when over threshold."""
+        self._rust.consolidate(session_id)
 
     def decay(self, max_age_hours: Optional[float] = None) -> int:
         """Remove sessions older than max_age_hours. Returns count removed."""
-        age = max_age_hours or self._max_age_hours
-        cutoff = time.time() - (age * 3600)
-        cur = self._conn.execute(
-            "SELECT session_id FROM sessions WHERE last_activity < ?",
-            (cutoff,),
+        return int(
+            self._rust.decay(
+                float(max_age_hours) if max_age_hours is not None else None
+            )
         )
-        session_ids = [row[0] for row in cur.fetchall()]
-        for sid in session_ids:
-            self._conn.execute(
-                "DELETE FROM session_messages WHERE session_id = ?",
-                (sid,),
-            )
-            self._conn.execute(
-                "DELETE FROM sessions WHERE session_id = ?",
-                (sid,),
-            )
-        self._conn.commit()
-        return len(session_ids)
 
     def link_channel(self, session_id: str, channel: str, channel_user_id: str) -> None:
         """Link a channel identity to an existing session."""
-        row = self._conn.execute(
-            "SELECT channel_ids FROM sessions WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        if row:
-            channel_ids = json.loads(row[0]) if row[0] else {}
-            channel_ids[channel] = channel_user_id
-            self._conn.execute(
-                "UPDATE sessions SET channel_ids = ? WHERE session_id = ?",
-                (json.dumps(channel_ids), session_id),
-            )
-            self._conn.commit()
+        self._rust.link_channel(session_id, channel, channel_user_id)
 
     def list_sessions(
         self,
@@ -308,56 +163,11 @@ class SessionStore:
         limit: int = 50,
     ) -> List[Session]:
         """List sessions, optionally filtering to active only."""
-        sql = (
-            "SELECT session_id, user_id, display_name,"
-            " channel_ids, created_at, last_activity,"
-            " metadata FROM sessions"
-        )
-        params: list = []
-        if active_only:
-            cutoff = time.time() - (self._max_age_hours * 3600)
-            sql += " WHERE last_activity >= ?"
-            params.append(cutoff)
-        sql += " ORDER BY last_activity DESC LIMIT ?"
-        params.append(limit)
-
-        rows = self._conn.execute(sql, params).fetchall()
-        sessions = []
-        for row in rows:
-            sessions.append(
-                Session(
-                    session_id=row[0],
-                    identity=SessionIdentity(
-                        user_id=row[1],
-                        display_name=row[2] or "",
-                        channel_ids=json.loads(row[3]) if row[3] else {},
-                    ),
-                    created_at=row[4] or 0.0,
-                    last_activity=row[5] or 0.0,
-                    metadata=json.loads(row[6]) if row[6] else {},
-                )
-            )
-        return sessions
-
-    def _load_messages(self, session_id: str) -> List[SessionMessage]:
-        rows = self._conn.execute(
-            "SELECT role, content, channel, timestamp, metadata "
-            "FROM session_messages WHERE session_id = ? ORDER BY timestamp",
-            (session_id,),
-        ).fetchall()
-        return [
-            SessionMessage(
-                role=row[0],
-                content=row[1],
-                channel=row[2] or "",
-                timestamp=row[3] or 0.0,
-                metadata=json.loads(row[4]) if row[4] else {},
-            )
-            for row in rows
-        ]
+        raw = self._rust.list_sessions(bool(active_only), int(limit))
+        return [_session_from_dict(item) for item in json.loads(raw)]
 
     def close(self) -> None:
-        self._conn.close()
+        self._rust = None
 
 
 __all__ = ["Session", "SessionIdentity", "SessionMessage", "SessionStore"]

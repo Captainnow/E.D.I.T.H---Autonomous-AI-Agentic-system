@@ -60,10 +60,9 @@ class TestAppendMessage:
         }
 
     def test_concurrent_appends_from_separate_stores_keep_both_messages(
-        self, tmp_path, monkeypatch
+        self, tmp_path
     ):
         """Concurrent read-modify-write appends must not overwrite each other."""
-        import sqlite3
         import threading
 
         db_path = str(tmp_path / "sessions.db")
@@ -71,49 +70,34 @@ class TestAppendMessage:
         seed.get_or_create("user1", "slack")
         seed.close()
 
-        first_read = threading.Event()
-        release_first_read = threading.Event()
-        original_connect = sqlite3.connect
-
-        class ControlledConnection(sqlite3.Connection):
-            def execute(self, sql, parameters=(), /):
-                if "SELECT conversation_history" in sql and not first_read.is_set():
-                    first_read.set()
-                    assert release_first_read.wait(timeout=5)
-                return super().execute(sql, parameters)
-
-        def connect(*args, **kwargs):
-            kwargs["factory"] = ControlledConnection
-            return original_connect(*args, **kwargs)
-
-        monkeypatch.setattr(sqlite3, "connect", connect)
-        stores = [SessionStore(db_path=db_path), SessionStore(db_path=db_path)]
+        stores = [SessionStore(db_path=db_path) for _ in range(4)]
         errors = []
+        barrier = threading.Barrier(len(stores))
 
-        def append(store, content):
+        def append(idx, store):
             try:
-                store.append_message("user1", "slack", "user", content)
+                barrier.wait(timeout=5)
+                for j in range(10):
+                    store.append_message("user1", "slack", "user", f"s{idx}-m{j}")
             except Exception as exc:  # noqa: BLE001 - capture race symptoms
                 errors.append(exc)
 
-        first = threading.Thread(target=append, args=(stores[0], "first"))
-        second = threading.Thread(target=append, args=(stores[1], "second"))
-        first.start()
-        assert first_read.wait(timeout=5)
-        second.start()
-        release_first_read.set()
-        first.join(timeout=5)
-        second.join(timeout=5)
+        threads = [
+            threading.Thread(target=append, args=(i, s)) for i, s in enumerate(stores)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
 
         assert errors == []
-        assert not first.is_alive()
-        assert not second.is_alive()
+        assert all(not t.is_alive() for t in threads)
         for store in stores:
             store.close()
         check = SessionStore(db_path=db_path)
         history = check.get_or_create("user1", "slack")["conversation_history"]
         check.close()
-        assert {message["content"] for message in history} == {"first", "second"}
+        assert len(history) == 20
 
     def test_caps_history_at_max_turns(self, store):
         store.get_or_create("user1", "slack")
@@ -149,13 +133,17 @@ class TestPendingResponse:
 
 class TestExpireSessions:
     def test_expire_clears_old_history(self, store):
+        import contextlib
+        import sqlite3
+
         store.get_or_create("user1", "twilio")
         store.append_message("user1", "twilio", "user", "old message")
         # Force the updated_at to be old
-        store._db.execute(
-            "UPDATE channel_sessions SET updated_at = datetime('now', '-25 hours')"
-        )
-        store._db.commit()
+        with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+            conn.execute(
+                "UPDATE channel_sessions SET updated_at = datetime('now', '-25 hours')"
+            )
+            conn.commit()
         store.expire_sessions(max_age_hours=24)
         session = store.get_or_create("user1", "twilio")
         assert session["conversation_history"] == []

@@ -91,6 +91,20 @@ impl std::fmt::Display for StepType {
     }
 }
 
+impl std::str::FromStr for StepType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "route" => Ok(StepType::Route),
+            "retrieve" => Ok(StepType::Retrieve),
+            "generate" => Ok(StepType::Generate),
+            "tool_call" => Ok(StepType::ToolCall),
+            "respond" => Ok(StepType::Respond),
+            _ => Err(format!("Unknown step type: {s}")),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Message types
 // ---------------------------------------------------------------------------
@@ -279,6 +293,8 @@ pub struct TelemetryRecord {
     #[serde(default)]
     pub prompt_tokens: i64,
     #[serde(default)]
+    pub prompt_tokens_evaluated: i64,
+    #[serde(default)]
     pub completion_tokens: i64,
     #[serde(default)]
     pub total_tokens: i64,
@@ -346,7 +362,17 @@ pub struct TelemetryRecord {
     #[serde(default)]
     pub dram_energy_joules: f64,
     #[serde(default)]
+    pub ane_energy_joules: f64,
+    #[serde(default)]
+    pub soc_energy_joules: f64,
+    #[serde(default)]
+    pub energy_basis: String,
+    #[serde(default)]
     pub tokens_per_joule: f64,
+    #[serde(default)]
+    pub token_counting_version: Option<i64>,
+    #[serde(default)]
+    pub mining_session_id: Option<String>,
     #[serde(default)]
     pub metadata: HashMap<String, serde_json::Value>,
 }
@@ -405,6 +431,8 @@ pub struct Trace {
     pub total_latency_seconds: f64,
     #[serde(default)]
     pub metadata: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub messages: Vec<serde_json::Value>,
 }
 
 impl Default for Trace {
@@ -424,6 +452,7 @@ impl Default for Trace {
             total_tokens: 0,
             total_latency_seconds: 0.0,
             metadata: HashMap::new(),
+            messages: Vec::new(),
         }
     }
 }

@@ -20,9 +20,7 @@ class TestTelemetryStore:
 
     def test_uses_wal_with_normal_synchronous(self, tmp_path: Path) -> None:
         store = TelemetryStore(tmp_path / "test.db")
-        journal_mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
-        synchronous = store._conn.execute("PRAGMA synchronous").fetchone()[0]
-        busy_timeout = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        journal_mode, synchronous, busy_timeout = store.pragmas()
 
         assert journal_mode.lower() == "wal"
         assert synchronous == 1

@@ -11,16 +11,79 @@ pub struct PyTelemetryStore {
 #[pymethods]
 impl PyTelemetryStore {
     #[new]
-    #[pyo3(signature = (path=None))]
-    fn new(path: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (path=None, batch_size=1, flush_interval_seconds=0.0))]
+    fn new(path: Option<&str>, batch_size: usize, flush_interval_seconds: f64) -> PyResult<Self> {
         let inner = match path {
-            Some(p) => openjarvis_telemetry::TelemetryStore::new(std::path::Path::new(p)),
-            None => openjarvis_telemetry::TelemetryStore::in_memory(),
+            Some(p) => openjarvis_telemetry::TelemetryStore::with_batching(
+                std::path::Path::new(p),
+                batch_size,
+                flush_interval_seconds,
+            ),
+            None => openjarvis_telemetry::TelemetryStore::with_batching(
+                std::path::Path::new(":memory:"),
+                batch_size,
+                flush_interval_seconds,
+            ),
         }
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         Ok(Self {
             inner: Arc::new(inner),
         })
+    }
+
+    fn record(&self, record_json: &str) -> PyResult<()> {
+        let rec: openjarvis_core::TelemetryRecord = serde_json::from_str(record_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        self.inner
+            .record(&rec)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    fn record_mining_stats(&self, stats_json: &str) -> PyResult<()> {
+        let stats: openjarvis_telemetry::MiningStatsRecord = serde_json::from_str(stats_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        self.inner
+            .record_mining_stats(&stats)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    fn flush(&self) -> PyResult<()> {
+        self.inner
+            .flush()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    #[pyo3(signature = (limit=50))]
+    fn list_recent(&self, limit: usize) -> PyResult<String> {
+        let rows = self
+            .inner
+            .list_recent(limit)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[pyo3(signature = (limit=50))]
+    fn list_recent_mining_stats(&self, limit: usize) -> PyResult<String> {
+        let rows = self
+            .inner
+            .list_recent_mining_stats(limit)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[pyo3(signature = (sql="SELECT * FROM telemetry"))]
+    fn fetchall_raw(&self, sql: &str) -> PyResult<String> {
+        let rows = self
+            .inner
+            .fetchall_raw(sql)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn pragmas(&self) -> PyResult<(String, i64, i64)> {
+        self.inner
+            .pragmas()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     fn count(&self) -> PyResult<usize> {
@@ -33,6 +96,114 @@ impl PyTelemetryStore {
         self.inner
             .clear()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    fn close(&self) -> PyResult<()> {
+        self.inner
+            .close()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+}
+
+#[pyclass(name = "TelemetryAggregatorDb")]
+pub struct PyTelemetryAggregatorDb {
+    inner: openjarvis_telemetry::TelemetryAggregatorDb,
+}
+
+#[pymethods]
+impl PyTelemetryAggregatorDb {
+    #[new]
+    fn new(path: &str) -> PyResult<Self> {
+        let inner = openjarvis_telemetry::TelemetryAggregatorDb::open(std::path::Path::new(path))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    fn pragmas(&self) -> PyResult<(String, i64, i64)> {
+        self.inner
+            .pragmas()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    #[pyo3(signature = (since=None, until=None, methodology_version=None))]
+    fn per_model_stats(
+        &self,
+        since: Option<f64>,
+        until: Option<f64>,
+        methodology_version: Option<i64>,
+    ) -> PyResult<String> {
+        let stats = self
+            .inner
+            .per_model_stats(since, until, methodology_version)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&stats).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[pyo3(signature = (since=None, until=None, methodology_version=None))]
+    fn per_engine_stats(
+        &self,
+        since: Option<f64>,
+        until: Option<f64>,
+        methodology_version: Option<i64>,
+    ) -> PyResult<String> {
+        let stats = self
+            .inner
+            .per_engine_stats(since, until, methodology_version)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&stats).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[pyo3(signature = (since=None, until=None, methodology_version=None))]
+    fn summary(
+        &self,
+        since: Option<f64>,
+        until: Option<f64>,
+        methodology_version: Option<i64>,
+    ) -> PyResult<String> {
+        let stats = self
+            .inner
+            .summary(since, until, methodology_version)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&stats).unwrap_or_else(|_| "{}".into()))
+    }
+
+    #[pyo3(signature = (since=None, until=None, exclude_warmup=false))]
+    fn per_batch_stats(
+        &self,
+        since: Option<f64>,
+        until: Option<f64>,
+        exclude_warmup: bool,
+    ) -> PyResult<String> {
+        let stats = self
+            .inner
+            .per_batch_stats(since, until, exclude_warmup)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&stats).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[pyo3(signature = (since=None, until=None))]
+    fn export_records(&self, since: Option<f64>, until: Option<f64>) -> PyResult<String> {
+        let rows = self
+            .inner
+            .export_records(since, until)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn record_count(&self) -> PyResult<i64> {
+        self.inner
+            .record_count()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    fn clear(&self) -> PyResult<i64> {
+        self.inner
+            .clear()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    fn close(&self) {
+        self.inner.close();
     }
 }
 
@@ -101,8 +272,12 @@ pub struct PyTelemetrySample {
     pub timestamp_ns: u64,
     pub gpu_power_w: f64,
     pub cpu_power_w: f64,
+    pub ane_power_w: f64,
+    pub soc_power_w: f64,
     pub gpu_energy_j: f64,
     pub cpu_energy_j: f64,
+    pub ane_energy_j: f64,
+    pub soc_energy_j: f64,
     pub gpu_util_pct: f64,
     pub gpu_temp_c: f64,
     pub gpu_mem_gb: f64,
@@ -111,14 +286,18 @@ pub struct PyTelemetrySample {
 #[pymethods]
 impl PyTelemetrySample {
     #[new]
-    #[pyo3(signature = (timestamp_ns, gpu_power_w=0.0, cpu_power_w=0.0, gpu_energy_j=0.0, cpu_energy_j=0.0, gpu_util_pct=0.0, gpu_temp_c=0.0, gpu_mem_gb=0.0))]
+    #[pyo3(signature = (timestamp_ns, gpu_power_w=0.0, cpu_power_w=0.0, ane_power_w=0.0, soc_power_w=0.0, gpu_energy_j=0.0, cpu_energy_j=0.0, ane_energy_j=0.0, soc_energy_j=0.0, gpu_util_pct=0.0, gpu_temp_c=0.0, gpu_mem_gb=0.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         timestamp_ns: u64,
         gpu_power_w: f64,
         cpu_power_w: f64,
+        ane_power_w: f64,
+        soc_power_w: f64,
         gpu_energy_j: f64,
         cpu_energy_j: f64,
+        ane_energy_j: f64,
+        soc_energy_j: f64,
         gpu_util_pct: f64,
         gpu_temp_c: f64,
         gpu_mem_gb: f64,
@@ -127,8 +306,12 @@ impl PyTelemetrySample {
             timestamp_ns,
             gpu_power_w,
             cpu_power_w,
+            ane_power_w,
+            soc_power_w,
             gpu_energy_j,
             cpu_energy_j,
+            ane_energy_j,
+            soc_energy_j,
             gpu_util_pct,
             gpu_temp_c,
             gpu_mem_gb,
@@ -148,12 +331,28 @@ impl PyTelemetrySample {
         self.cpu_power_w
     }
     #[getter]
+    fn ane_power_w(&self) -> f64 {
+        self.ane_power_w
+    }
+    #[getter]
+    fn soc_power_w(&self) -> f64 {
+        self.soc_power_w
+    }
+    #[getter]
     fn gpu_energy_j(&self) -> f64 {
         self.gpu_energy_j
     }
     #[getter]
     fn cpu_energy_j(&self) -> f64 {
         self.cpu_energy_j
+    }
+    #[getter]
+    fn ane_energy_j(&self) -> f64 {
+        self.ane_energy_j
+    }
+    #[getter]
+    fn soc_energy_j(&self) -> f64 {
+        self.soc_energy_j
     }
     #[getter]
     fn gpu_util_pct(&self) -> f64 {
@@ -193,8 +392,12 @@ impl PyTelemetrySessionCore {
             timestamp_ns: sample.timestamp_ns,
             gpu_power_w: sample.gpu_power_w,
             cpu_power_w: sample.cpu_power_w,
+            ane_power_w: sample.ane_power_w,
+            soc_power_w: sample.soc_power_w,
             gpu_energy_j: sample.gpu_energy_j,
             cpu_energy_j: sample.cpu_energy_j,
+            ane_energy_j: sample.ane_energy_j,
+            soc_energy_j: sample.soc_energy_j,
             gpu_util_pct: sample.gpu_util_pct,
             gpu_temp_c: sample.gpu_temp_c,
             gpu_mem_gb: sample.gpu_mem_gb,
@@ -210,8 +413,12 @@ impl PyTelemetrySessionCore {
                 timestamp_ns: s.timestamp_ns,
                 gpu_power_w: s.gpu_power_w,
                 cpu_power_w: s.cpu_power_w,
+                ane_power_w: s.ane_power_w,
+                soc_power_w: s.soc_power_w,
                 gpu_energy_j: s.gpu_energy_j,
                 cpu_energy_j: s.cpu_energy_j,
+                ane_energy_j: s.ane_energy_j,
+                soc_energy_j: s.soc_energy_j,
                 gpu_util_pct: s.gpu_util_pct,
                 gpu_temp_c: s.gpu_temp_c,
                 gpu_mem_gb: s.gpu_mem_gb,
@@ -281,9 +488,24 @@ impl PyFlopsEstimator {
     }
 
     #[staticmethod]
+    fn estimate_flops_no_kv_cache(
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> (f64, f64) {
+        openjarvis_telemetry::flops::estimate_flops_no_kv_cache(model, input_tokens, output_tokens)
+    }
+
+    #[staticmethod]
     #[pyo3(signature = (flops, duration_s, gpu_name, num_gpus=1))]
     fn compute_mfu(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -> f64 {
         openjarvis_telemetry::flops::compute_mfu(flops, duration_s, gpu_name, num_gpus)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (flops, duration_s, gpu_name, num_gpus=1))]
+    fn compute_mfu_pct(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -> f64 {
+        openjarvis_telemetry::flops::compute_mfu_pct(flops, duration_s, gpu_name, num_gpus)
     }
 }
 
@@ -311,8 +533,12 @@ impl PyPhaseMetrics {
                 timestamp_ns: s.timestamp_ns,
                 gpu_power_w: s.gpu_power_w,
                 cpu_power_w: s.cpu_power_w,
+                ane_power_w: s.ane_power_w,
+                soc_power_w: s.soc_power_w,
                 gpu_energy_j: s.gpu_energy_j,
                 cpu_energy_j: s.cpu_energy_j,
+                ane_energy_j: s.ane_energy_j,
+                soc_energy_j: s.soc_energy_j,
                 gpu_util_pct: s.gpu_util_pct,
                 gpu_temp_c: s.gpu_temp_c,
                 gpu_mem_gb: s.gpu_mem_gb,
@@ -346,8 +572,12 @@ impl PyPhaseMetrics {
                 timestamp_ns: s.timestamp_ns,
                 gpu_power_w: s.gpu_power_w,
                 cpu_power_w: s.cpu_power_w,
+                ane_power_w: s.ane_power_w,
+                soc_power_w: s.soc_power_w,
                 gpu_energy_j: s.gpu_energy_j,
                 cpu_energy_j: s.cpu_energy_j,
+                ane_energy_j: s.ane_energy_j,
+                soc_energy_j: s.soc_energy_j,
                 gpu_util_pct: s.gpu_util_pct,
                 gpu_temp_c: s.gpu_temp_c,
                 gpu_mem_gb: s.gpu_mem_gb,
@@ -379,4 +609,12 @@ impl PyPhaseMetrics {
             Ok((prefill_dict.into(), decode_dict.into()))
         })
     }
+}
+
+#[pyfunction]
+pub fn compute_summary_stats(
+    values: Vec<f64>,
+) -> PyResult<Option<(f64, f64, f64, f64, f64, f64)>> {
+    Ok(openjarvis_telemetry::compute_stats(&values)
+        .map(|s| (s.mean, s.p50, s.p95, s.min, s.max, s.std)))
 }

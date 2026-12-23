@@ -79,7 +79,7 @@ impl WorkflowGraph {
 
     pub fn add_node(&mut self, node: WorkflowNode) -> Result<(), String> {
         if self.node_index.contains_key(&node.id) {
-            return Err(format!("duplicate node id '{}'", node.id));
+            return Err(format!("Duplicate node id: {}", node.id));
         }
         let idx = self.nodes.len();
         self.node_index.insert(node.id.clone(), idx);
@@ -89,10 +89,10 @@ impl WorkflowGraph {
 
     pub fn add_edge(&mut self, edge: WorkflowEdge) -> Result<(), String> {
         if !self.node_index.contains_key(&edge.source) {
-            return Err(format!("source node '{}' not found", edge.source));
+            return Err(format!("Source node '{}' not found", edge.source));
         }
         if !self.node_index.contains_key(&edge.target) {
-            return Err(format!("target node '{}' not found", edge.target));
+            return Err(format!("Target node '{}' not found", edge.target));
         }
         self.edges.push(edge);
         Ok(())
@@ -122,7 +122,10 @@ impl WorkflowGraph {
 
         for start in 0..n {
             if color[start] == 0 && self.dfs_has_cycle(start, &mut color) {
-                return (false, "cycle detected".to_string());
+                return (
+                    false,
+                    format!("Cycle detected involving node '{}'", self.nodes[start].id),
+                );
             }
         }
         (true, "valid DAG".to_string())
@@ -218,6 +221,9 @@ impl WorkflowGraph {
         let mut stages: Vec<Vec<String>> = vec![Vec::new(); max_depth + 1];
         for (i, d) in depth.iter().enumerate() {
             stages[*d].push(self.nodes[i].id.clone());
+        }
+        for stage in &mut stages {
+            stage.sort();
         }
         stages
     }

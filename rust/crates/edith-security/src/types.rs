@@ -50,6 +50,35 @@ pub enum SecurityEventType {
     PiiDetected,
     SensitiveFileBlocked,
     ToolBlocked,
+    ToolExecuted,
+}
+
+impl std::fmt::Display for SecurityEventType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SecurityEventType::SecretDetected => write!(f, "secret_detected"),
+            SecurityEventType::PiiDetected => write!(f, "pii_detected"),
+            SecurityEventType::SensitiveFileBlocked => write!(f, "sensitive_file_blocked"),
+            SecurityEventType::ToolBlocked => write!(f, "tool_blocked"),
+            SecurityEventType::ToolExecuted => write!(f, "tool_executed"),
+        }
+    }
+}
+
+impl std::str::FromStr for SecurityEventType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "secret_detected" | "SecretDetected" => Ok(SecurityEventType::SecretDetected),
+            "pii_detected" | "PiiDetected" => Ok(SecurityEventType::PiiDetected),
+            "sensitive_file_blocked" | "SensitiveFileBlocked" => {
+                Ok(SecurityEventType::SensitiveFileBlocked)
+            }
+            "tool_blocked" | "ToolBlocked" => Ok(SecurityEventType::ToolBlocked),
+            "tool_executed" | "ToolExecuted" => Ok(SecurityEventType::ToolExecuted),
+            _ => Err(format!("Unknown security event type: {s}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -76,8 +76,14 @@ static SINK_POLICY: Lazy<HashMap<&'static str, HashSet<TaintLabel>>> = Lazy::new
         "web_search",
         HashSet::from([TaintLabel::Pii, TaintLabel::Secret]),
     );
+    m.insert(
+        "http_request",
+        HashSet::from([TaintLabel::Pii, TaintLabel::Secret]),
+    );
     m.insert("channel_send", HashSet::from([TaintLabel::Secret]));
+    m.insert("channel_tools", HashSet::from([TaintLabel::Secret]));
     m.insert("code_interpreter", HashSet::from([TaintLabel::Secret]));
+    m.insert("file_write", HashSet::from([TaintLabel::Secret]));
     m
 });
 
@@ -171,6 +177,17 @@ mod tests {
         let taint = TaintSet::from_labels(&[TaintLabel::External]);
         let result = check_taint("web_search", &taint);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_check_taint_extended_sinks() {
+        let pii = TaintSet::from_labels(&[TaintLabel::Pii]);
+        let secret = TaintSet::from_labels(&[TaintLabel::Secret]);
+        assert!(check_taint("http_request", &pii).is_some());
+        assert!(check_taint("http_request", &secret).is_some());
+        assert!(check_taint("channel_tools", &secret).is_some());
+        assert!(check_taint("file_write", &secret).is_some());
+        assert!(check_taint("file_write", &pii).is_none());
     }
 
     #[test]

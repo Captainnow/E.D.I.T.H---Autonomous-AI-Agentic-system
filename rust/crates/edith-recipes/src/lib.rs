@@ -120,7 +120,178 @@ impl Recipe {
 }
 
 /// Parse a TOML string into a `Recipe`.
+///
+/// Supports sectioned recipe files (`[recipe]`, `[intelligence]`, `[engine]`,
+/// `[agent]`, `[learning]`, `[eval]`, `[schedule]`, `[channels]`), legacy
+/// `[operator]` manifests, and flat recipe tables.
 pub fn load_recipe(toml_str: &str) -> Result<Recipe, String> {
+    let val: toml::Value =
+        toml::from_str(toml_str).map_err(|e| format!("Failed to parse recipe TOML: {e}"))?;
+    let json_val =
+        serde_json::to_value(&val).map_err(|e| format!("Failed to convert recipe TOML: {e}"))?;
+
+    if let Some(table) = json_val.as_object() {
+        let has_sectioned = table.contains_key("recipe")
+            || table.contains_key("intelligence")
+            || table.contains_key("engine")
+            || table.contains_key("agent")
+            || table.contains_key("learning")
+            || table.contains_key("eval")
+            || table.contains_key("schedule")
+            || table.contains_key("channels");
+
+        // Legacy [operator] manifest
+        if table.contains_key("operator") && !table.contains_key("recipe") {
+            let op = table.get("operator").and_then(|v| v.as_object());
+            let agent = op
+                .and_then(|o| o.get("agent"))
+                .and_then(|v| v.as_object());
+            let sched = op
+                .and_then(|o| o.get("schedule"))
+                .and_then(|v| v.as_object());
+            let get_str = |m: Option<&serde_json::Map<String, serde_json::Value>>, k: &str| {
+                m.and_then(|x| x.get(k))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            };
+            let sched_val = sched
+                .and_then(|s| s.get("value"))
+                .or_else(|| op.and_then(|o| o.get("schedule_value")))
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .or_else(|| Some("300".to_string()));
+            let raw: HashMap<String, serde_json::Value> =
+                table.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            return Ok(Recipe {
+                name: get_str(op, "name").unwrap_or_default(),
+                description: get_str(op, "description").or_else(|| Some(String::new())),
+                version: get_str(op, "version").or_else(|| Some("0.1.0".to_string())),
+                kind: Some("operator".to_string()),
+                model: None,
+                quantization: None,
+                provider: None,
+                engine_key: None,
+                agent_type: None,
+                max_turns: agent
+                    .and_then(|a| a.get("max_turns"))
+                    .or_else(|| op.and_then(|o| o.get("max_turns")))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .or(Some(20)),
+                temperature: agent
+                    .and_then(|a| a.get("temperature"))
+                    .or_else(|| op.and_then(|o| o.get("temperature")))
+                    .and_then(|v| v.as_f64())
+                    .or(Some(0.3)),
+                max_tokens: None,
+                tools: agent
+                    .and_then(|a| a.get("tools"))
+                    .or_else(|| op.and_then(|o| o.get("tools")))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    }),
+                system_prompt: get_str(agent, "system_prompt")
+                    .or_else(|| get_str(op, "system_prompt"))
+                    .filter(|s| !s.is_empty()),
+                routing_policy: None,
+                agent_policy: None,
+                eval_suites: None,
+                eval_benchmarks: None,
+                schedule_type: get_str(sched, "type")
+                    .or_else(|| get_str(op, "schedule_type"))
+                    .or_else(|| Some("interval".to_string())),
+                schedule_value: sched_val,
+                channels: None,
+                required_capabilities: op
+                    .and_then(|o| o.get("required_capabilities"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    }),
+                raw,
+            });
+        }
+
+        // Sectioned unified recipe format
+        if has_sectioned {
+            let sec = |name: &str| table.get(name).and_then(|v| v.as_object());
+            let get_str = |m: Option<&serde_json::Map<String, serde_json::Value>>, k: &str| {
+                m.and_then(|x| x.get(k))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            };
+            let get_vec = |m: Option<&serde_json::Map<String, serde_json::Value>>, k: &str| {
+                m.and_then(|x| x.get(k))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+            };
+
+            let r = sec("recipe");
+            let intel = sec("intelligence");
+            let eng = sec("engine");
+            let ag = sec("agent");
+            let learn = sec("learning");
+            let ev = sec("eval");
+            let sched = sec("schedule");
+            let chan = sec("channels");
+
+            let mut kind = get_str(r, "kind").unwrap_or_else(|| "discrete".to_string());
+            if sched.is_some() && kind == "discrete" {
+                kind = "operator".to_string();
+            }
+            let raw: HashMap<String, serde_json::Value> =
+                table.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+
+            return Ok(Recipe {
+                name: get_str(r, "name").unwrap_or_default(),
+                description: get_str(r, "description").or_else(|| Some(String::new())),
+                version: get_str(r, "version").or_else(|| Some("0.1.0".to_string())),
+                kind: Some(kind),
+                model: get_str(intel, "model"),
+                quantization: get_str(intel, "quantization"),
+                provider: get_str(intel, "provider").or_else(|| get_str(eng, "provider")),
+                engine_key: get_str(eng, "key"),
+                agent_type: get_str(ag, "type"),
+                max_turns: ag
+                    .and_then(|a| a.get("max_turns"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize),
+                temperature: ag
+                    .and_then(|a| a.get("temperature"))
+                    .and_then(|v| v.as_f64()),
+                max_tokens: ag
+                    .and_then(|a| a.get("max_tokens"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize),
+                tools: get_vec(ag, "tools"),
+                system_prompt: get_str(ag, "system_prompt"),
+                routing_policy: get_str(learn, "routing"),
+                agent_policy: get_str(learn, "agent"),
+                eval_suites: get_vec(ev, "suites"),
+                eval_benchmarks: get_vec(ev, "benchmarks"),
+                schedule_type: get_str(sched, "type"),
+                schedule_value: sched.and_then(|s| s.get("value")).map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }),
+                channels: get_vec(chan, "output"),
+                required_capabilities: get_vec(r, "required_capabilities"),
+                raw,
+            });
+        }
+    }
+
     toml::from_str(toml_str).map_err(|e| format!("Failed to parse recipe TOML: {e}"))
 }
 

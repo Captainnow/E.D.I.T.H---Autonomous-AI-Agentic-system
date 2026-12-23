@@ -74,36 +74,69 @@ INSERT OR REPLACE INTO trial_results (
 // OptimizationStore
 // ---------------------------------------------------------------------------
 
+const MIGRATE_TRIALS: &[&str] = &[
+    "ALTER TABLE trial_results ADD COLUMN sample_scores TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE trial_results ADD COLUMN structured_feedback TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE trial_results ADD COLUMN per_benchmark TEXT NOT NULL DEFAULT '[]'",
+];
+
+const MIGRATE_RUNS: &[&str] = &[
+    "ALTER TABLE optimization_runs ADD COLUMN pareto_frontier_ids TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE optimization_runs ADD COLUMN benchmarks TEXT NOT NULL DEFAULT '[]'",
+];
+
 /// SQLite-backed storage for optimization runs and trials.
 pub struct OptimizationStore {
-    conn: Connection,
+    conn: Option<Connection>,
 }
 
 impl OptimizationStore {
-    /// Open or create a store at the given database path.
-    pub fn open(db_path: impl AsRef<Path>) -> Result<Self, OptimizeStoreError> {
-        let conn = Connection::open(db_path.as_ref())
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL;")
+    fn conn(&self) -> Result<&Connection, OptimizeStoreError> {
+        self.conn
+            .as_ref()
+            .ok_or_else(|| OptimizeStoreError::Sqlite("Cannot operate on a closed database.".into()))
+    }
+
+    fn init_conn(conn: Connection) -> Result<Self, OptimizeStoreError> {
+        // Match Python sqlite3 default so incremental save_trial() calls
+        // before save_run() succeed without violating the FK declaration.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;")
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
         conn.execute_batch(CREATE_RUNS)
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
         conn.execute_batch(CREATE_TRIALS)
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        Ok(Self { conn })
+        for stmt in MIGRATE_TRIALS.iter().chain(MIGRATE_RUNS.iter()) {
+            // Column already exists — safe to ignore.
+            let _ = conn.execute(stmt, []);
+        }
+        Ok(Self { conn: Some(conn) })
+    }
+
+    /// Open or create a store at the given database path.
+    pub fn open(db_path: impl AsRef<Path>) -> Result<Self, OptimizeStoreError> {
+        let conn = Connection::open(db_path.as_ref())
+            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
+        Self::init_conn(conn)
     }
 
     /// Create an in-memory store (useful for testing).
     pub fn in_memory() -> Result<Self, OptimizeStoreError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL;")
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch(CREATE_RUNS)
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch(CREATE_TRIALS)
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        Ok(Self { conn })
+        Self::init_conn(conn)
+    }
+
+    /// Close the underlying SQLite connection (double-close is a safe no-op).
+    pub fn close(&mut self) {
+        self.conn.take();
+    }
+
+    /// Return the active SQLite journal mode.
+    pub fn journal_mode(&self) -> Result<String, OptimizeStoreError> {
+        self.conn()?
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))
     }
 
     // ------------------------------------------------------------------
@@ -124,7 +157,7 @@ impl OptimizationStore {
         let benchmarks_json =
             serde_json::to_string(&run.benchmarks).unwrap_or_else(|_| "[]".into());
 
-        self.conn
+        self.conn()?
             .execute(
                 INSERT_RUN,
                 params![
@@ -150,7 +183,7 @@ impl OptimizationStore {
         // First, extract the raw row data to release the statement borrow
         let row_data: Option<RunRowData> = {
             let mut stmt = self
-                .conn
+                .conn()?
                 .prepare(
                     "SELECT id, run_id, search_space, status, optimizer_model, \
                      benchmark, best_trial_id, best_recipe_path, created_at, \
@@ -195,7 +228,7 @@ impl OptimizationStore {
         limit: usize,
     ) -> Result<Vec<RunSummary>, OptimizeStoreError> {
         let mut stmt = self
-            .conn
+            .conn()?
             .prepare(
                 "SELECT run_id, status, optimizer_model, benchmark, \
                  best_trial_id, best_recipe_path, created_at, updated_at \
@@ -250,7 +283,7 @@ impl OptimizationStore {
         let per_benchmark_json = serde_json::to_string(&trial.per_benchmark)
             .unwrap_or_else(|_| "[]".into());
 
-        self.conn
+        self.conn()?
             .execute(
                 INSERT_TRIAL,
                 params![
@@ -279,7 +312,7 @@ impl OptimizationStore {
     /// Retrieve all trial results for a given run.
     pub fn get_trials(&self, run_id: &str) -> Result<Vec<TrialResult>, OptimizeStoreError> {
         let mut stmt = self
-            .conn
+            .conn()?
             .prepare(
                 "SELECT trial_id, run_id, config, reasoning, accuracy, \
                  mean_latency_seconds, total_cost_usd, total_energy_joules, \
@@ -667,5 +700,90 @@ mod tests {
         assert_eq!(fb.target_primitive, "intelligence");
         assert_eq!(lt.per_benchmark.len(), 1);
         assert_eq!(lt.per_benchmark[0].benchmark, "supergpqa");
+    }
+
+    #[test]
+    fn test_store_close_and_double_close() {
+        let mut store = OptimizationStore::in_memory().unwrap();
+        assert!(store.list_runs(10).is_ok());
+        store.close();
+        assert!(store.list_runs(10).is_err());
+        store.close(); // safe no-op
+    }
+
+    #[test]
+    fn test_store_migrates_legacy_schema() {
+        let db_path = std::env::temp_dir().join(format!(
+            "edith_opt_legacy_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE optimization_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL UNIQUE,
+                    search_space TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'running',
+                    optimizer_model TEXT NOT NULL DEFAULT '',
+                    benchmark TEXT NOT NULL DEFAULT '',
+                    best_trial_id TEXT,
+                    best_recipe_path TEXT,
+                    created_at REAL NOT NULL DEFAULT 0.0,
+                    updated_at REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE trial_results (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trial_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    config TEXT NOT NULL DEFAULT '{}',
+                    reasoning TEXT NOT NULL DEFAULT '',
+                    accuracy REAL NOT NULL DEFAULT 0.0,
+                    mean_latency_seconds REAL NOT NULL DEFAULT 0.0,
+                    total_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    total_energy_joules REAL NOT NULL DEFAULT 0.0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    samples_evaluated INTEGER NOT NULL DEFAULT 0,
+                    analysis TEXT NOT NULL DEFAULT '',
+                    failure_modes TEXT NOT NULL DEFAULT '[]',
+                    created_at REAL NOT NULL DEFAULT 0.0
+                );",
+            )
+            .unwrap();
+        }
+        let mut store = OptimizationStore::open(&db_path).unwrap();
+        let run = OptimizationRun {
+            run_id: "r1".into(),
+            search_space: SearchSpace::default(),
+            trials: vec![],
+            best_trial: None,
+            best_recipe_path: None,
+            status: RunStatus::Running,
+            optimizer_model: "m".into(),
+            benchmark: "b".into(),
+            benchmarks: vec!["b".into()],
+            pareto_frontier: vec![],
+            objectives: default_objectives(),
+        };
+        store.save_run(&run).unwrap();
+        store.save_trial("r1", &make_trial("t1", 0.5)).unwrap();
+        let loaded = store.get_run("r1").unwrap().unwrap();
+        assert_eq!(loaded.benchmarks, vec!["b"]);
+        assert_eq!(loaded.trials.len(), 1);
+        store.close();
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn test_store_save_trial_before_run() {
+        let store = OptimizationStore::in_memory().unwrap();
+        store.save_trial("pending-run", &make_trial("t1", 0.75)).unwrap();
+        let trials = store.get_trials("pending-run").unwrap();
+        assert_eq!(trials.len(), 1);
+        assert_eq!(trials[0].trial_id, "t1");
     }
 }

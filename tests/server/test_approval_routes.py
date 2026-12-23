@@ -67,11 +67,15 @@ def _queue(store: ApprovalStore, **kwargs) -> str:
 
 def _expire(store: ApprovalStore, action_id: str) -> None:
     """Force an action's expires_at into the past so list_pending skips it."""
-    store._conn.execute(
-        "UPDATE pending_actions SET expires_at = ? WHERE id = ?",
-        ("2000-01-01T00:00:00+00:00", action_id),
-    )
-    store._conn.commit()
+    import contextlib
+    import sqlite3
+
+    with contextlib.closing(sqlite3.connect(store._db_path)) as conn:
+        conn.execute(
+            "UPDATE pending_actions SET expires_at = ? WHERE id = ?",
+            ("2000-01-01T00:00:00+00:00", action_id),
+        )
+        conn.commit()
 
 
 # ---------------------------------------------------------------------------

@@ -1,9 +1,10 @@
-"""Hybrid memory backend — Reciprocal Rank Fusion of two retrievers."""
+"""Hybrid memory backend — Reciprocal Rank Fusion of two retrievers (Rust RRF)."""
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from edith._rust_bridge import get_rust_module
 from edith.core.events import EventType, get_event_bus
 from edith.core.registry import MemoryRegistry
 from edith.tools.storage._stubs import MemoryBackend, RetrievalResult
@@ -15,56 +16,24 @@ def reciprocal_rank_fusion(
     k: int = 60,
     weights: Optional[List[float]] = None,
 ) -> List[RetrievalResult]:
-    """Fuse multiple ranked result lists using RRF.
-
-    ``RRF_score(d) = sum(weight_i / (k + rank_i(d)))``
-
-    Parameters
-    ----------
-    ranked_lists:
-        Each inner list is a ranked sequence of results (best first).
-    k:
-        RRF constant (default 60).
-    weights:
-        Per-list weight (defaults to equal weighting).
-
-    Returns
-    -------
-    Merged list sorted by fused score, descending.
-    """
-    if weights is None:
-        weights = [1.0] * len(ranked_lists)
-
-    # Map content -> (fused_score, best_result)
-    scores: Dict[str, float] = {}
-    best_result: Dict[str, RetrievalResult] = {}
-
-    for weight, results in zip(weights, ranked_lists):
-        for rank, result in enumerate(results):
-            key = result.content
-            rrf = weight / (k + rank + 1)
-            scores[key] = scores.get(key, 0.0) + rrf
-
-            # Keep the result with the highest original score
-            if key not in best_result:
-                best_result[key] = result
-
-    # Build fused results
-    fused = []
-    for content_key, fused_score in sorted(
-        scores.items(), key=lambda x: x[1], reverse=True
-    ):
-        original = best_result[content_key]
-        fused.append(
+    """Fuse multiple ranked result lists using zero-JSON Rust-backed weighted RRF."""
+    if not ranked_lists:
+        return []
+    keys = [[r.content for r in lst] for lst in ranked_lists]
+    w = [float(x) for x in weights] if weights is not None else None
+    indices = get_rust_module().reciprocal_rank_fusion_indices(keys, float(k), w)
+    out: List[RetrievalResult] = []
+    for list_idx, item_idx, score in indices:
+        orig = ranked_lists[list_idx][item_idx]
+        out.append(
             RetrievalResult(
-                content=original.content,
-                score=fused_score,
-                source=original.source,
-                metadata=original.metadata,
+                content=orig.content,
+                score=score,
+                source=orig.source,
+                metadata=orig.metadata,
             )
         )
-
-    return fused
+    return out
 
 
 @MemoryRegistry.register("hybrid")
@@ -90,7 +59,6 @@ class HybridMemory(MemoryBackend):
         self._dense = dense
         self._k = k
         self._weights = [sparse_weight, dense_weight]
-        # Track doc IDs across both backends
         self._id_map: Dict[str, str] = {}
 
     def store(
@@ -101,19 +69,16 @@ class HybridMemory(MemoryBackend):
         metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Store in both sub-backends with the same doc id."""
-        # Store in sparse first to get the id
         sparse_id = self._sparse.store(
             content,
             source=source,
             metadata=metadata,
         )
-        # Store in dense — it generates its own id
         dense_id = self._dense.store(
             content,
             source=source,
             metadata=metadata,
         )
-        # Map sparse_id -> dense_id so we can delete from both
         self._id_map[sparse_id] = dense_id
 
         bus = get_event_bus()
@@ -135,18 +100,9 @@ class HybridMemory(MemoryBackend):
         **kwargs: Any,
     ) -> List[RetrievalResult]:
         """Retrieve from both backends and fuse with RRF."""
-        # Over-fetch for better fusion
         fetch_k = top_k * 3
-
-        sparse_results = self._sparse.retrieve(
-            query,
-            top_k=fetch_k,
-        )
-        dense_results = self._dense.retrieve(
-            query,
-            top_k=fetch_k,
-        )
-
+        sparse_results = self._sparse.retrieve(query, top_k=fetch_k)
+        dense_results = self._dense.retrieve(query, top_k=fetch_k)
         fused = reciprocal_rank_fusion(
             [sparse_results, dense_results],
             k=self._k,
@@ -162,7 +118,6 @@ class HybridMemory(MemoryBackend):
                 "num_results": min(len(fused), top_k),
             },
         )
-
         return fused[:top_k]
 
     def delete(self, doc_id: str) -> bool:

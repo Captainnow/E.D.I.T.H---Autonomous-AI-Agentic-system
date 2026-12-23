@@ -55,9 +55,7 @@ class TestTelemetryAggregator:
     ) -> None:
         agg = _setup(tmp_path)
 
-        journal_mode = agg._conn.execute("PRAGMA journal_mode").fetchone()[0]
-        synchronous = agg._conn.execute("PRAGMA synchronous").fetchone()[0]
-        busy_timeout = agg._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        journal_mode, synchronous, busy_timeout = agg.pragmas()
 
         assert journal_mode.lower() == "wal"
         assert synchronous == 1

@@ -1,17 +1,15 @@
-"""Heuristic reward function — weighted score from latency, cost, efficiency."""
+"""Heuristic reward function — weighted score from latency, cost, efficiency (Rust)."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from edith._rust_bridge import get_rust_module
 from edith.learning._stubs import RewardFunction, RoutingContext
 
 
 class HeuristicRewardFunction(RewardFunction):
-    """Computes a scalar reward based on latency, cost, and token efficiency.
-
-    Each component is normalised to ``[0, 1]`` and combined via a weighted sum.
-    """
+    """Computes a scalar reward in ``[0, 1]`` using Rust ``HeuristicRewardFunction``."""
 
     def __init__(
         self,
@@ -27,6 +25,13 @@ class HeuristicRewardFunction(RewardFunction):
         self.weight_efficiency = weight_efficiency
         self.max_latency = max_latency
         self.max_cost = max_cost
+        self._rust = get_rust_module().HeuristicRewardFunction(
+            float(weight_latency),
+            float(weight_cost),
+            float(weight_efficiency),
+            float(max_latency),
+            float(max_cost),
+        )
 
     def compute(
         self,
@@ -35,22 +40,14 @@ class HeuristicRewardFunction(RewardFunction):
         response: str,
         **kwargs: Any,
     ) -> float:
-        latency = kwargs.get("latency_seconds", 0.0)
-        cost = kwargs.get("cost_usd", 0.0)
-        prompt_tokens = kwargs.get("prompt_tokens", 0)
-        completion_tokens = kwargs.get("completion_tokens", 0)
-        total_tokens = prompt_tokens + completion_tokens
-
-        latency_score = max(0.0, 1.0 - latency / self.max_latency)
-        cost_score = max(0.0, 1.0 - cost / self.max_cost)
-        efficiency_score = completion_tokens / total_tokens if total_tokens > 0 else 0.5
-
-        reward = (
-            self.weight_latency * latency_score
-            + self.weight_cost * cost_score
-            + self.weight_efficiency * efficiency_score
+        return float(
+            self._rust.compute(
+                float(kwargs.get("latency_seconds", 0.0)),
+                float(kwargs.get("cost_usd", 0.0)),
+                int(kwargs.get("prompt_tokens", 0)),
+                int(kwargs.get("completion_tokens", 0)),
+            )
         )
-        return max(0.0, min(1.0, reward))
 
 
 __all__ = ["HeuristicRewardFunction"]

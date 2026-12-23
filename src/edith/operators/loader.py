@@ -1,46 +1,29 @@
-"""Operator loader — load operator manifests from TOML files."""
+"""Operator loader — load operator manifests from TOML files (Rust TOML parser)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from edith._rust_bridge import get_rust_module
 from edith.operators.types import OperatorManifest
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
 
 
 def load_operator(path: str | Path) -> OperatorManifest:
-    """Load an operator manifest from a TOML file.
-
-    Supports inline ``system_prompt`` or external ``system_prompt_path``
-    (resolved relative to the TOML file).
-    """
+    """Load an operator manifest from a TOML file via Rust."""
     path = Path(path)
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
+    rust_recipe = get_rust_module().load_recipe(path.read_text(encoding="utf-8"))
+    data = json.loads(rust_recipe.to_json())
+    op_data = data.get("operator", {}) if isinstance(data.get("operator"), dict) else {}
+    agent_data = (
+        op_data.get("agent", {}) if isinstance(op_data.get("agent"), dict) else {}
+    )
 
-    op_data = data.get("operator", {})
-
-    # Resolve schedule sub-table
-    schedule = op_data.get("schedule", {})
-    schedule_type = schedule.get("type", op_data.get("schedule_type", "interval"))
-    schedule_value = schedule.get("value", op_data.get("schedule_value", "300"))
-
-    # Resolve agent sub-table
-    agent_data = op_data.get("agent", {})
-    tools = agent_data.get("tools", op_data.get("tools", []))
-    max_turns = agent_data.get("max_turns", op_data.get("max_turns", 20))
-    temperature = agent_data.get("temperature", op_data.get("temperature", 0.3))
-    system_prompt = agent_data.get("system_prompt", op_data.get("system_prompt", ""))
+    system_prompt = data.get("system_prompt") or ""
     system_prompt_path = agent_data.get(
         "system_prompt_path",
         op_data.get("system_prompt_path", ""),
     )
-
-    # Load external system prompt if specified and inline is empty
     if not system_prompt and system_prompt_path:
         prompt_path = Path(system_prompt_path)
         if not prompt_path.is_absolute():
@@ -50,19 +33,21 @@ def load_operator(path: str | Path) -> OperatorManifest:
 
     return OperatorManifest(
         id=op_data.get("id", path.stem),
-        name=op_data.get("name", path.stem),
-        version=op_data.get("version", "0.1.0"),
-        description=op_data.get("description", ""),
+        name=data.get("name") or path.stem,
+        version=data.get("version") or "0.1.0",
+        description=data.get("description") or "",
         author=op_data.get("author", ""),
-        tools=tools,
+        tools=list(data.get("tools") or []),
         system_prompt=system_prompt,
         system_prompt_path=system_prompt_path,
-        max_turns=max_turns,
-        temperature=temperature,
-        schedule_type=schedule_type,
-        schedule_value=str(schedule_value),
+        max_turns=data.get("max_turns") if data.get("max_turns") is not None else 20,
+        temperature=(
+            data.get("temperature") if data.get("temperature") is not None else 0.3
+        ),
+        schedule_type=data.get("schedule_type") or "interval",
+        schedule_value=str(data.get("schedule_value") or "300"),
         metrics=op_data.get("metrics", []),
-        required_capabilities=op_data.get("required_capabilities", []),
+        required_capabilities=list(data.get("required_capabilities") or []),
         settings=op_data.get("settings", {}),
         metadata=op_data.get("metadata", {}),
     )

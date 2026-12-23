@@ -1,4 +1,4 @@
-"""Agent template loader — load pre-configured agent manifests from TOML files."""
+"""Agent template loader — load pre-configured agent manifests (Rust TOML parser)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-
+from edith._rust_bridge import get_rust_module
 from edith.core.paths import get_config_dir
 
 
@@ -28,42 +24,20 @@ class AgentTemplate:
 
 
 def load_template(path: str | Path) -> AgentTemplate:
-    """Load an agent template from a TOML file.
-
-    Expected format::
-
-        [template]
-        name = "code-reviewer"
-        description = "Reviews code for bugs, style, and best practices"
-
-        [agent]
-        type = "native_react"
-        max_turns = 8
-        temperature = 0.3
-        tools = ["file_read", "think"]
-        system_prompt = \"\"\"You are a code reviewer...\"\"\"
-
-    Raises:
-        FileNotFoundError: If *path* does not exist.
-    """
+    """Load an agent template from a TOML file using the Rust parser."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Template file not found: {path}")
 
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-
-    template_data: Dict = data.get("template", {})
-    agent_data: Dict = data.get("agent", {})
-
+    tpl = get_rust_module().load_template(path.read_text(encoding="utf-8"))
     return AgentTemplate(
-        name=template_data.get("name", path.stem),
-        description=template_data.get("description", ""),
-        system_prompt=agent_data.get("system_prompt", ""),
-        agent_type=agent_data.get("type", "simple"),
-        tools=agent_data.get("tools", []),
-        max_turns=agent_data.get("max_turns", 10),
-        temperature=agent_data.get("temperature", 0.7),
+        name=tpl.name or path.stem,
+        description=tpl.description,
+        system_prompt=tpl.system_prompt,
+        agent_type=tpl.agent_type,
+        tools=list(tpl.tools),
+        max_turns=tpl.max_turns,
+        temperature=tpl.temperature,
     )
 
 

@@ -1,6 +1,9 @@
 //! EDITH Scheduler — task scheduling with cron, interval, and one-shot
 //! triggers backed by SQLite persistence.
 
+pub mod store;
+pub use store::{TaskRecord, TaskRunLog, TaskStore};
+
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

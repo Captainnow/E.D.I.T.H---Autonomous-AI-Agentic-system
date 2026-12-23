@@ -44,18 +44,6 @@ class _SessionStats:
     engines: set[str] = field(default_factory=set)
 
 
-def _percentile(values: list[float], pct: float) -> float:
-    if not values:
-        return 0.0
-    sorted_vals = sorted(values)
-    k = (len(sorted_vals) - 1) * pct
-    f = int(k)
-    c = min(f + 1, len(sorted_vals) - 1)
-    if f == c:
-        return sorted_vals[f]
-    return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
-
-
 class SessionAggregator:
     """Buffers per-session counts; emits ``chat_session_ended`` on close."""
 
@@ -135,12 +123,17 @@ class SessionAggregator:
         self._emit(stats)
 
     def _emit(self, stats: _SessionStats) -> None:
+        from edith._rust_bridge import get_rust_module
+
+        summary = get_rust_module().compute_summary_stats(stats.latencies_ms)
+        p50 = summary[1] if summary is not None else 0.0
+        p95 = summary[2] if summary is not None else 0.0
         props: dict[str, object] = {
             "turn_count": stats.inference_count,
             "tokens_in": stats.tokens_in,
             "tokens_out": stats.tokens_out,
-            "latency_ms_p50": _percentile(stats.latencies_ms, 0.50),
-            "latency_ms_p95": _percentile(stats.latencies_ms, 0.95),
+            "latency_ms_p50": p50,
+            "latency_ms_p95": p95,
             "tool_count": stats.tool_count,
             "unique_tools": len(stats.tools),
             "unique_models": len(stats.models),

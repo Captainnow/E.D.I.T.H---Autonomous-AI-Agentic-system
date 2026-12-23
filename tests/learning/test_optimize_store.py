@@ -88,9 +88,12 @@ class TestOptimizationStoreInit:
         store.close()
 
     def test_wal_mode(self, tmp_path) -> None:
+        import sqlite3
+
         db = tmp_path / "opt.db"
         store = OptimizationStore(db)
-        row = store._conn.execute("PRAGMA journal_mode").fetchone()
+        with sqlite3.connect(db) as conn:
+            row = conn.execute("PRAGMA journal_mode").fetchone()
         assert row[0] == "wal"
         store.close()
 

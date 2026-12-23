@@ -112,6 +112,30 @@ impl PyAuditLogger {
         })
     }
 
+    fn log(&self, event_json: &str) -> PyResult<()> {
+        let event: openjarvis_security::types::SecurityEvent = serde_json::from_str(event_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        self.inner
+            .lock()
+            .log(&event)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    #[pyo3(signature = (event_type=None, since=None, limit=100))]
+    fn query(
+        &self,
+        event_type: Option<&str>,
+        since: Option<f64>,
+        limit: usize,
+    ) -> PyResult<String> {
+        let events = self
+            .inner
+            .lock()
+            .query(event_type, since, limit)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()))
+    }
+
     fn count(&self) -> i64 {
         self.inner.lock().count()
     }
@@ -125,6 +149,10 @@ impl PyAuditLogger {
 
     fn tail_hash(&self) -> String {
         self.inner.lock().tail_hash()
+    }
+
+    fn close(&self) {
+        self.inner.lock().close();
     }
 }
 
@@ -255,4 +283,58 @@ impl PyTaintSet {
     fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
+}
+
+#[pyfunction]
+pub fn looks_like_pii(s: &str) -> bool {
+    openjarvis_security::looks_like_pii(s)
+}
+
+#[pyfunction]
+#[pyo3(signature = (s, max_len=200))]
+pub fn should_drop_string(s: &str, max_len: usize) -> bool {
+    openjarvis_security::should_drop_string(s, max_len)
+}
+
+#[pyfunction]
+pub fn hash_id(s: &str) -> String {
+    openjarvis_security::hash_id(s)
+}
+
+#[pyfunction]
+pub fn strip_credentials(text: &str) -> String {
+    openjarvis_security::strip_credentials(text)
+}
+
+#[pyfunction]
+pub fn safety_redact(text: &str, env_secrets: Vec<String>) -> String {
+    openjarvis_security::safety_redact(text, &env_secrets)
+}
+
+fn parse_taint_label(label: &str) -> Option<openjarvis_security::TaintLabel> {
+    match label {
+        "pii" => Some(openjarvis_security::TaintLabel::Pii),
+        "secret" => Some(openjarvis_security::TaintLabel::Secret),
+        "user_private" => Some(openjarvis_security::TaintLabel::UserPrivate),
+        "external" => Some(openjarvis_security::TaintLabel::External),
+        _ => None,
+    }
+}
+
+#[pyfunction]
+pub fn auto_detect_taint_labels(text: &str) -> Vec<String> {
+    let set = openjarvis_security::taint::auto_detect_taint(text);
+    let mut out: Vec<String> = set.labels().iter().map(|l| l.to_string()).collect();
+    out.sort();
+    out
+}
+
+#[pyfunction]
+pub fn check_taint_labels(tool_name: &str, labels: Vec<String>) -> Option<String> {
+    let parsed: Vec<openjarvis_security::TaintLabel> = labels
+        .iter()
+        .filter_map(|s| parse_taint_label(s))
+        .collect();
+    let set = openjarvis_security::TaintSet::from_labels(&parsed);
+    openjarvis_security::check_taint(tool_name, &set)
 }

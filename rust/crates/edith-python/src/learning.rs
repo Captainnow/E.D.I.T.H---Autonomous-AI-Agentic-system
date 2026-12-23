@@ -125,6 +125,16 @@ impl PyOptimizationStore {
         })
     }
 
+    /// Persist an optimization run (JSON string).
+    fn save_run(&self, run_json: &str) -> PyResult<()> {
+        let run: openjarvis_learning::optimize::OptimizationRun = serde_json::from_str(run_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        self.inner
+            .lock()
+            .save_run(&run)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
     /// Save a trial result (JSON string) for a given run_id.
     fn save_trial(&self, run_id: &str, trial_json: &str) -> PyResult<()> {
         let trial: openjarvis_learning::optimize::TrialResult =
@@ -133,6 +143,29 @@ impl PyOptimizationStore {
         self.inner
             .lock()
             .save_trial(run_id, &trial)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+    }
+
+    /// Retrieve all trial results for a given run as JSON string.
+    fn get_trials(&self, run_id: &str) -> PyResult<String> {
+        let trials = self
+            .inner
+            .lock()
+            .get_trials(run_id)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Ok(serde_json::to_string(&trials).unwrap_or_else(|_| "[]".into()))
+    }
+
+    /// Close the underlying SQLite connection.
+    fn close(&self) {
+        self.inner.lock().close();
+    }
+
+    /// Return the active SQLite journal mode.
+    fn journal_mode(&self) -> PyResult<String> {
+        self.inner
+            .lock()
+            .journal_mode()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
@@ -569,5 +602,110 @@ impl PyLearningOrchestrator {
             post,
         );
         serde_json::to_string(&result).unwrap_or_default()
+    }
+}
+
+#[pyfunction]
+pub fn score_complexity(query: &str) -> PyResult<String> {
+    let result = openjarvis_learning::score_complexity(query);
+    serde_json::to_string(&result)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+}
+
+#[pyfunction]
+pub fn is_thinking_model(model_name: &str) -> bool {
+    openjarvis_learning::is_thinking_model(model_name)
+}
+
+#[pyfunction]
+#[pyo3(signature = (suggested, model_name=None))]
+pub fn adjust_tokens_for_model(suggested: usize, model_name: Option<&str>) -> usize {
+    openjarvis_learning::adjust_tokens_for_model(suggested, model_name)
+}
+
+#[pyclass(name = "SpecSearchSessionStore")]
+pub struct PySpecSearchSessionStore {
+    inner: openjarvis_learning::SpecSearchSessionStore,
+}
+
+#[pymethods]
+impl PySpecSearchSessionStore {
+    #[new]
+    fn new(db_path: &str) -> PyResult<Self> {
+        let inner = openjarvis_learning::SpecSearchSessionStore::open(std::path::Path::new(db_path))
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)?;
+        Ok(Self { inner })
+    }
+
+    fn save_session(&self, session_json: &str) -> PyResult<()> {
+        let row: openjarvis_learning::SpecSearchSessionRow = serde_json::from_str(session_json)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        self.inner
+            .save_session(&row)
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)
+    }
+
+    fn get_session(&self, session_id: &str) -> PyResult<Option<String>> {
+        let row = self
+            .inner
+            .get_session(session_id)
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)?;
+        Ok(row.map(|r| serde_json::to_string(&r).unwrap_or_else(|_| "{}".into())))
+    }
+
+    #[pyo3(signature = (status=None, limit=None))]
+    fn list_sessions(&self, status: Option<&str>, limit: Option<i64>) -> PyResult<String> {
+        let rows = self
+            .inner
+            .list_sessions(status, limit)
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (session_id, edit_id, pillar, op, target, risk_tier, status, benchmark_delta, cluster_deltas_json, rationale="", error=None, applied_at=None))]
+    fn save_outcome(
+        &self,
+        session_id: &str,
+        edit_id: &str,
+        pillar: &str,
+        op: &str,
+        target: &str,
+        risk_tier: &str,
+        status: &str,
+        benchmark_delta: Option<f64>,
+        cluster_deltas_json: &str,
+        rationale: &str,
+        error: Option<&str>,
+        applied_at: Option<&str>,
+    ) -> PyResult<()> {
+        self.inner
+            .save_outcome(
+                session_id,
+                edit_id,
+                pillar,
+                op,
+                target,
+                risk_tier,
+                status,
+                benchmark_delta,
+                cluster_deltas_json,
+                rationale,
+                error,
+                applied_at,
+            )
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)
+    }
+
+    fn list_outcomes(&self, session_id: &str) -> PyResult<String> {
+        let rows = self
+            .inner
+            .list_outcomes(session_id)
+            .map_err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>)?;
+        Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn close(&self) {
+        self.inner.close();
     }
 }
