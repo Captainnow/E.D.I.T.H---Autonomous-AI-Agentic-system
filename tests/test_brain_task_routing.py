@@ -164,3 +164,149 @@ def test_chat_sends_openrouter_headers_and_records_route(monkeypatch):
     assert st["active"]["task"] == "code"
     assert st["active"]["provider"] == "openrouter"
     assert "code" in st["task_routes"]
+    assert "task_map" in st and len(st["task_map"]) == 6
+
+
+def test_task_map_is_complete_and_openrouter_free_only():
+    task_map = b.build_task_model_map({"openrouter", "groq", "github"})
+    ids = {t["id"] for t in task_map}
+    assert ids == {"chat", "pc", "research", "creative", "code", "reasoning"}
+    for entry in task_map:
+        for tier in ("low", "medium", "high"):
+            tinfo = entry["tiers"][tier]
+            assert tinfo["ready_count"] >= 1
+            assert tinfo["best"]
+            for m in tinfo["models"]:
+                if m["provider"] == "openrouter":
+                    assert b._is_free_openrouter_model(m["model"])
+
+
+def test_cloudflare_requires_account_id(monkeypatch):
+    monkeypatch.setattr(
+        "edith.server.cloud_router._load_keys",
+        lambda: {"CLOUDFLARE_API_TOKEN": "cf-tok"},
+    )
+    assert "cloudflare" not in b._configured_providers()
+    monkeypatch.setattr(
+        "edith.server.cloud_router._load_keys",
+        lambda: {
+            "CLOUDFLARE_API_TOKEN": "cf-tok",
+            "CLOUDFLARE_ACCOUNT_ID": "acct-123",
+        },
+    )
+    assert "cloudflare" in b._configured_providers()
+    url, headers, _ = b._endpoint(b.CLOUD_MODEL, "cloudflare")
+    assert "accounts/acct-123/ai/v1/chat/completions" in url
+    assert headers == {"Authorization": "Bearer cf-tok"}
+
+
+def test_race_chat_stream_fastest_provider_wins(monkeypatch):
+    import threading
+    import time
+
+    slow_started = threading.Event()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "openrouter.ai" in str(req.url):
+            slow_started.set()
+            time.sleep(0.5)
+            body = b'data: {"model":"slow","choices":[{"delta":{"content":"slow"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(200, content=body)
+        body = b'data: {"model":"fast-win","choices":[{"delta":{"content":"fast"}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=body)
+
+    b._save_brain_prefs(mode="auto", race_mode="race")
+    monkeypatch.setattr(
+        b, "_HTTP", httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    t0 = time.monotonic()
+    gen = b._chat_stream(
+        [{"role": "user", "content": "fix this python bug"}],
+        model=b.BRAIN_MODEL,
+    )
+    chunks = []
+    msg = None
+    while True:
+        try:
+            chunks.append(next(gen))
+        except StopIteration as stop:
+            msg = stop.value
+            break
+    elapsed = time.monotonic() - t0
+    assert slow_started.is_set()
+    assert "".join(chunks) == "fast"
+    assert msg["content"] == "fast"
+    assert elapsed < 0.45
+
+
+def test_race_chat_returns_immediately_on_fast_winner(monkeypatch):
+    import time
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "openrouter.ai" in str(req.url):
+            time.sleep(0.5)
+            return httpx.Response(
+                200,
+                json={
+                    "model": "slow",
+                    "choices": [{"message": {"role": "assistant", "content": "slow"}}],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "fast-win",
+                "choices": [{"message": {"role": "assistant", "content": "fast"}}],
+            },
+        )
+
+    b._save_brain_prefs(mode="auto", race_mode="race")
+    monkeypatch.setattr(
+        b, "_HTTP", httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    t0 = time.monotonic()
+    msg = b._chat([{"role": "user", "content": "fix this python bug"}], tools=False)
+    elapsed = time.monotonic() - t0
+    assert msg["content"] == "fast"
+    assert elapsed < 0.45
+
+
+def test_warm_brain_uses_zero_token_models_get(monkeypatch):
+    seen_methods: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_methods.append((req.method, str(req.url)))
+        if "generativelanguage.googleapis.com" in str(req.url):
+            return httpx.Response(401, text="bad key")
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(
+        b, "_HTTP", httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    b.warm_brain(background=False, force=True)
+    assert seen_methods
+    assert all(m == "GET" and url.endswith("/models") for m, url in seen_methods)
+    assert b._BRAIN_HEALTH["gemini"]["cooldown_until"] > 0
+    assert b._BRAIN_HEALTH["nvidia"]["ok"] is True
+
+
+def test_brain_status_includes_race_and_connect_timeout():
+    b._save_brain_prefs(mode="auto", race_mode="hedge")
+    st = b.brain_status()
+    assert st["race_mode"] == "hedge"
+    assert st["race_top_n"] >= 2
+    assert st["connect_timeout_s"] <= 10.0
+    assert b._HTTP.timeout.connect == b.CONNECT_TIMEOUT_S
+
+
+def test_select_race_wave_prefers_distinct_providers():
+    cands = [
+        ("openrouter", "m1:free"),
+        ("openrouter", "m2:free"),
+        ("openrouter", "m3:free"),
+        ("gemini", "gemini-3.5-flash"),
+        ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    ]
+    wave, rest = b._select_race_wave(cands, 3)
+    assert [p for p, _ in wave] == ["openrouter", "gemini", "nvidia"]
+    assert rest == [("openrouter", "m2:free"), ("openrouter", "m3:free")]

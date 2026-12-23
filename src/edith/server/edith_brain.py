@@ -15,9 +15,11 @@ import imaplib
 import json
 import logging
 import os
+import queue
 import re
 import smtplib
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,13 +39,30 @@ logger = logging.getLogger(__name__)
 
 # -- efficiency (ideas from Open Interpreter's harness) ----------------------------
 # One keep-alive connection pool for every brain call: later tool rounds skip the
-# TLS handshake to the provider (~0.2-0.5 s each).
+# TLS handshake to the provider (~0.2-0.5 s each). Explicit short connect timeout
+# ensures a dead/stalled endpoint fails over fast instead of hanging for 60 s.
+CONNECT_TIMEOUT_S = float(os.environ.get("EDITH_CONNECT_TIMEOUT", "4.0"))
+READ_TIMEOUT_S = float(os.environ.get("EDITH_READ_TIMEOUT", "18.0"))
+RACE_TOP_N = max(1, min(int(os.environ.get("EDITH_RACE_TOP_N", "3")), 6))
+RACE_STAGGER_MS = max(0, min(int(os.environ.get("EDITH_RACE_STAGGER_MS", "200")), 2000))
+_DEFAULT_RACE_MODE = os.environ.get("EDITH_RACE_MODE", "hedge").strip().lower()
+if _DEFAULT_RACE_MODE not in ("hedge", "race", "sequential"):
+    _DEFAULT_RACE_MODE = "hedge"
+
 _HTTP = httpx.Client(
-    timeout=httpx.Timeout(60, read=18),
+    timeout=httpx.Timeout(
+        timeout=60.0,
+        connect=CONNECT_TIMEOUT_S,
+        read=READ_TIMEOUT_S,
+        write=10.0,
+        pool=4.0,
+    ),
     limits=httpx.Limits(
-        max_connections=16, max_keepalive_connections=8, keepalive_expiry=90
+        max_connections=32, max_keepalive_connections=16, keepalive_expiry=120
     ),
 )
+_WARM_LOCK = threading.Lock()
+_WARM_DONE = False
 _RETRY_STATUS = {429, 500, 502, 503}  # busy or briefly down: worth one quick retry
 _RETRY_MAX_WAIT = 2.0  # longer waits (an exhausted quota) fall back instead
 TOOL_RESULT_MAX = int(os.environ.get("EDITH_TOOL_RESULT_MAX", "6000"))
@@ -111,16 +130,28 @@ def _plain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @contextlib.contextmanager
-def _stream(url: str, body: dict[str, Any], headers: dict[str, str]):
-    """POST a streamed chat request; one quick retry when the provider is busy."""
-    for attempt in (0, 1):
+def _stream(
+    url: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    *,
+    allow_retry: bool = True,
+):
+    """POST a streamed chat request; one quick retry when busy (if allowed)."""
+    attempts = (0, 1) if allow_retry else (0,)
+    for attempt in attempts:
         with _HTTP.stream("POST", url, json=body, headers=headers) as r:
             if r.status_code >= 400:  # say why the provider refused, not just the code
                 r.read()
                 logger.warning(
                     "Brain provider said %s: %s", r.status_code, r.text[:800]
                 )
-                if attempt == 0 and headers and r.status_code in _RETRY_STATUS:
+                if (
+                    allow_retry
+                    and attempt == 0
+                    and headers
+                    and r.status_code in _RETRY_STATUS
+                ):
                     wait = _retry_wait(r)
                     if wait is not None:
                         logger.warning("Brain provider busy; retrying in %.1f s", wait)
@@ -191,6 +222,16 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
         "HF_TOKEN",
         "meta-llama/Llama-3.3-70B-Instruct",
     ),
+    "github": (
+        "https://models.github.ai/inference",
+        "GITHUB_TOKEN",
+        "openai/gpt-4.1-mini",
+    ),
+    "cloudflare": (
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+        "CLOUDFLARE_API_TOKEN",
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    ),
     "together": (
         "https://api.together.xyz/v1",
         "TOGETHER_API_KEY",
@@ -211,9 +252,11 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "priority": 1,
         "signup": "https://console.groq.com/keys",
         "models": [
-            "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
             "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
         ],
     },
     "cerebras": {
@@ -221,7 +264,13 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "free": True,
         "priority": 2,
         "signup": "https://cloud.cerebras.ai/",
-        "models": ["llama-3.3-70b", "llama3.1-8b"],
+        "models": [
+            "llama3.1-8b",
+            "llama-3.3-70b",
+            "gpt-oss-120b",
+            "qwen-3.8-27b",
+            "inkling-2-small",
+        ],
     },
     "nvidia": {
         "label": "NVIDIA NIM",
@@ -254,7 +303,10 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "free": True,
         "priority": 5,
         "signup": "https://cloud.sambanova.ai/apis",
-        "models": ["Meta-Llama-3.3-70B-Instruct", "Meta-Llama-3.1-8B-Instruct"],
+        "models": [
+            "Meta-Llama-3.3-70B-Instruct",
+            "Meta-Llama-3.1-8B-Instruct",
+        ],
     },
     "openrouter": {
         "label": "OpenRouter",
@@ -265,11 +317,15 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "models": [
             "nvidia/nemotron-3-ultra-550b-a55b:free",
             "nvidia/nemotron-3.5-lightning:free",
-            "openrouter/free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "cohere/north-mini-code:free",
             "z-ai/glm-5.3:free",
             "prime-intellect/intellect-4:free",
             "google/gemma-4-31b-it:free",
             "google/gemma-4-26b-a4b-it:free",
+            "liquid/lfm-3-1.7b:free",
+            "deepseek/deepseek-r1:free",
+            "openrouter/free",
         ],
     },
     "mistral": {
@@ -277,7 +333,7 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "free": True,
         "priority": 7,
         "signup": "https://console.mistral.ai/api-keys/",
-        "models": ["mistral-small-latest", "open-mistral-nemo"],
+        "models": ["mistral-small-latest", "open-mistral-nemo", "codestral-latest"],
     },
     "cohere": {
         "label": "Cohere",
@@ -294,33 +350,59 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "models": [
             "meta-llama/Llama-3.3-70B-Instruct",
             "Qwen/Qwen2.5-72B-Instruct",
+            "Qwen/Qwen2.5-Coder-32B-Instruct",
+        ],
+    },
+    "github": {
+        "label": "GitHub Models",
+        "free": True,
+        "priority": 10,
+        "signup": "https://github.com/settings/tokens",
+        "models": [
+            "openai/gpt-4.1-mini",
+            "openai/gpt-4o",
+            "deepseek/DeepSeek-R1",
+            "meta/Llama-3.3-70B-Instruct",
+        ],
+    },
+    "cloudflare": {
+        "label": "Cloudflare Workers AI",
+        "free": True,
+        "priority": 11,
+        "signup": "https://dash.cloudflare.com/",
+        "requires_env": "CLOUDFLARE_ACCOUNT_ID",
+        "models": [
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/meta/llama-3.1-8b-instruct",
+            "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+            "@cf/qwen/qwen2.5-7b-chat",
         ],
     },
     "together": {
         "label": "Together AI",
         "free": False,
-        "priority": 10,
+        "priority": 12,
         "signup": "https://api.together.xyz/settings/api-keys",
         "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo"],
     },
     "deepseek": {
         "label": "DeepSeek",
         "free": False,
-        "priority": 11,
+        "priority": 13,
         "signup": "https://platform.deepseek.com/api_keys",
         "models": ["deepseek-chat", "deepseek-reasoner"],
     },
     "glm": {
         "label": "Z.AI (GLM)",
         "free": True,
-        "priority": 12,
+        "priority": 14,
         "signup": "https://z.ai/",
         "models": ["glm-5.3-flash"],
     },
     "openai": {
         "label": "OpenAI",
         "free": False,
-        "priority": 13,
+        "priority": 15,
         "signup": "https://platform.openai.com/api-keys",
         "drop_temperature": True,
         "models": ["gpt-6-luna"],
@@ -328,14 +410,14 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
     "claude": {
         "label": "Anthropic Claude",
         "free": False,
-        "priority": 14,
+        "priority": 16,
         "signup": "https://console.anthropic.com/",
         "models": ["claude-haiku-5-5"],
     },
     "custom": {
         "label": "Custom OpenAI-compat",
         "free": False,
-        "priority": 15,
+        "priority": 17,
         "signup": "",
         "models": [],
     },
@@ -376,17 +458,22 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
         ("gemini", "gemini-3.5-flash-lite"),
+        ("cloudflare", "@cf/meta/llama-3.1-8b-instruct"),
         ("openrouter", "liquid/lfm-3-1.7b:free"),
         ("sambanova", "Meta-Llama-3.1-8B-Instruct"),
+        ("groq", "openai/gpt-oss-20b"),
         ("openrouter", "openrouter/free"),
     ],
     ("chat", "medium"): [
         ("gemini", "gemini-3.5-flash"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("groq", "llama-3.3-70b-versatile"),
+        ("cerebras", "llama-3.3-70b"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
-        ("cerebras", "llama-3.3-70b"),
+        ("github", "openai/gpt-4.1-mini"),
+        ("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        ("sambanova", "Meta-Llama-3.3-70B-Instruct"),
         ("gemini", "gemini-3.5-flash-lite"),
         ("openrouter", "openrouter/free"),
     ],
@@ -396,6 +483,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "openrouter/free"),
         ("gemini", "gemini-3.5-flash-lite"),
         ("groq", "llama-3.3-70b-versatile"),
+        ("github", "openai/gpt-4.1-mini"),
+        ("cerebras", "qwen-3.8-27b"),
         ("openrouter", "z-ai/glm-5.3:free"),
     ],
     ("pc", "medium"): [
@@ -405,6 +494,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "openrouter/free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("groq", "llama-3.3-70b-versatile"),
+        ("github", "openai/gpt-4.1-mini"),
+        ("cerebras", "gpt-oss-120b"),
     ],
     ("pc", "high"): [
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
@@ -413,6 +504,9 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "openrouter/free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("openrouter", "prime-intellect/intellect-4:free"),
+        ("github", "openai/gpt-4o"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
         ("gemini", "gemini-3.5-flash-lite"),
     ],
     ("research", "low"): [
@@ -420,22 +514,29 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
         ("groq", "llama-3.3-70b-versatile"),
+        ("cloudflare", "@cf/qwen/qwen2.5-7b-chat"),
         ("openrouter", "openrouter/free"),
     ],
     ("research", "medium"): [
         ("gemini", "gemini-3.5-flash"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("groq", "llama-3.3-70b-versatile"),
+        ("github", "openai/gpt-4.1-mini"),
+        ("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
         ("openrouter", "openrouter/free"),
     ],
     ("research", "high"): [
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
         ("openrouter", "prime-intellect/intellect-4:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("gemini", "gemini-3.5-flash"),
+        ("github", "openai/gpt-4o"),
+        ("groq", "openai/gpt-oss-120b"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "openrouter/free"),
     ],
@@ -443,6 +544,7 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("gemini", "gemini-3.5-flash-lite"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
+        ("groq", "llama-3.3-70b-versatile"),
         ("openrouter", "openrouter/free"),
     ],
     ("creative", "medium"): [
@@ -450,6 +552,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("mistral", "mistral-small-latest"),
+        ("cohere", "command-a-03-2025"),
         ("openrouter", "openrouter/free"),
     ],
     ("creative", "high"): [
@@ -457,23 +561,33 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("gemini", "gemini-3.5-flash"),
+        ("github", "openai/gpt-4o"),
         ("openrouter", "google/gemma-4-31b-it:free"),
+        ("cohere", "command-a-03-2025"),
         ("openrouter", "openrouter/free"),
     ],
     ("code", "low"): [
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "cohere/north-mini-code:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("gemini", "gemini-3.5-flash-lite"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("groq", "qwen/qwen3-32b"),
+        ("mistral", "codestral-latest"),
+        ("cerebras", "qwen-3.8-27b"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "openrouter/free"),
     ],
     ("code", "medium"): [
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "cohere/north-mini-code:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("gemini", "gemini-3.5-flash"),
         ("groq", "qwen/qwen3-32b"),
+        ("mistral", "codestral-latest"),
+        ("cerebras", "qwen-3.8-27b"),
+        ("huggingface", "Qwen/Qwen2.5-Coder-32B-Instruct"),
+        ("github", "openai/gpt-4.1-mini"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("deepseek", "deepseek-chat"),
@@ -483,7 +597,12 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("openrouter", "prime-intellect/intellect-4:free"),
+        ("openrouter", "cohere/north-mini-code:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
+        ("github", "deepseek/DeepSeek-R1"),
+        ("mistral", "codestral-latest"),
         ("gemini", "gemini-3.5-flash"),
         ("deepseek", "deepseek-reasoner"),
         ("openrouter", "google/gemma-4-31b-it:free"),
@@ -494,6 +613,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("gemini", "gemini-3.5-flash-lite"),
         ("openrouter", "google/gemma-4-26b-a4b-it:free"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ("cerebras", "qwen-3.8-27b"),
+        ("groq", "qwen/qwen3-32b"),
         ("openrouter", "openrouter/free"),
     ],
     ("reasoning", "medium"): [
@@ -501,6 +622,10 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "z-ai/glm-5.3:free"),
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "deepseek/deepseek-r1:free"),
+        ("cloudflare", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "openrouter/free"),
@@ -509,7 +634,12 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("openrouter", "prime-intellect/intellect-4:free"),
+        ("openrouter", "deepseek/deepseek-r1:free"),
+        ("github", "deepseek/DeepSeek-R1"),
         ("openrouter", "z-ai/glm-5.3:free"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
+        ("cloudflare", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"),
         ("gemini", "gemini-3.5-flash"),
         ("deepseek", "deepseek-reasoner"),
         ("openrouter", "google/gemma-4-31b-it:free"),
@@ -521,9 +651,78 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("openrouter", "z-ai/glm-5.3:free"),
         ("gemini", "gemini-3.5-flash"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("cerebras", "gpt-oss-120b"),
+        ("github", "openai/gpt-4o"),
         ("openrouter", "google/gemma-4-31b-it:free"),
         ("openrouter", "openrouter/free"),
     ],
+}
+
+# Human-readable map metadata describing what each task needs and which free
+# model tier produces the strongest output. Single source of truth: the ranked
+# candidate lists come directly from _TASK_MODEL_PREFS.
+TASK_MODEL_MAP: dict[str, dict[str, Any]] = {
+    "chat": {
+        "label": "Instant Chat & Voice",
+        "goal": "Fastest first word with natural, crisp replies",
+        "trait": "Ultra-low latency",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 500, "note": "Greetings & quick Q&A"},
+            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1200, "note": "General conversation"},
+            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 2500, "note": "Long or multi-part chat"},
+        },
+    },
+    "pc": {
+        "label": "PC & Browser Control",
+        "goal": "Accurate tool calls and reliable UI element picks",
+        "trait": "Tool-calling precision",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 700, "note": "Single desktop/app actions"},
+            "medium": {"max_tokens": 1400, "effort": "low", "speed_target_ms": 1200, "note": "Page clicks & form actions"},
+            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 2500, "note": "Multi-step UI recovery"},
+        },
+    },
+    "research": {
+        "label": "Research & Summaries",
+        "goal": "Synthesize web results & long context faithfully",
+        "trait": "Long context & accuracy",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 800, "note": "Quick lookups & facts"},
+            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1500, "note": "Summaries & comparisons"},
+            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 3000, "note": "Deep synthesis across sources"},
+        },
+    },
+    "creative": {
+        "label": "Writing & Creative",
+        "goal": "Clear tone, structure, and nuanced expression",
+        "trait": "Prose quality",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 800, "note": "Short messages & drafts"},
+            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1500, "note": "Emails, posts & docs"},
+            "high": {"max_tokens": 3200, "effort": "medium", "speed_target_ms": 3000, "note": "Long-form writing"},
+        },
+    },
+    "code": {
+        "label": "Coding & Debugging",
+        "goal": "Bug-free code, patches, tests & architecture",
+        "trait": "Code intelligence",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 900, "note": "Quick snippets & regex"},
+            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 1800, "note": "Bug fixes & functions"},
+            "high": {"max_tokens": 3200, "effort": "high", "speed_target_ms": 4000, "note": "Architecture & deep debugging"},
+        },
+    },
+    "reasoning": {
+        "label": "Deep Reasoning & Math",
+        "goal": "Rigorous logic, proofs, plans & trade-offs",
+        "trait": "Reasoning depth",
+        "tiers": {
+            "low": {"max_tokens": 600, "effort": None, "speed_target_ms": 900, "note": "Quick calculations"},
+            "medium": {"max_tokens": 1400, "effort": None, "speed_target_ms": 2000, "note": "Plans & comparisons"},
+            "high": {"max_tokens": 3200, "effort": "high", "speed_target_ms": 4500, "note": "Proofs & hard analysis"},
+        },
+    },
 }
 
 _GREETING_RE = re.compile(
@@ -703,7 +902,12 @@ def _load_brain_prefs() -> dict[str, str]:
     default_mode = os.environ.get("EDITH_BRAIN_MODE", "auto").strip().lower()
     if default_mode not in ("auto", "manual"):
         default_mode = "auto"
-    prefs = {"mode": default_mode, "provider": "", "model": ""}
+    prefs = {
+        "mode": default_mode,
+        "provider": "",
+        "model": "",
+        "race_mode": _DEFAULT_RACE_MODE,
+    }
     try:
         path = _brain_prefs_file()
         if path.exists():
@@ -715,6 +919,8 @@ def _load_brain_prefs() -> dict[str, str]:
                     prefs["provider"] = raw["provider"].strip().lower()
                 if isinstance(raw.get("model"), str):
                     prefs["model"] = raw["model"].strip()
+                if raw.get("race_mode") in ("hedge", "race", "sequential"):
+                    prefs["race_mode"] = raw["race_mode"]
     except Exception:
         logger.warning("Could not read brain-prefs.json", exc_info=True)
     return prefs
@@ -724,6 +930,7 @@ def _save_brain_prefs(
     mode: str | None = None,
     provider: str | None = None,
     model: str | None = None,
+    race_mode: str | None = None,
 ) -> dict[str, str]:
     prefs = _load_brain_prefs()
     if mode in ("auto", "manual"):
@@ -732,26 +939,34 @@ def _save_brain_prefs(
         prefs["provider"] = provider.strip().lower()
     if model is not None:
         prefs["model"] = model.strip()
+    if race_mode in ("hedge", "race", "sequential"):
+        prefs["race_mode"] = race_mode
     path = _brain_prefs_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
     return prefs
 
 
+def _extra_env(name: str) -> str:
+    from edith.server.cloud_router import _load_keys
+
+    return (_load_keys().get(name, "") or os.environ.get(name, "")).strip()
+
+
 def _provider_key(name: str) -> str:
     if name not in PROVIDERS:
         return ""
-    from edith.server.cloud_router import _load_keys
-
-    key_name = PROVIDERS[name][1]
-    return (_load_keys().get(key_name, "") or os.environ.get(key_name, "")).strip()
+    return _extra_env(PROVIDERS[name][1])
 
 
 def _configured_providers() -> list[str]:
-    """Every provider with a usable API key (and base URL for custom)."""
+    """Every provider with a usable API key (and required account/base env)."""
     out = []
     for name in PROVIDERS:
         if name == "custom" and not os.environ.get("EDITH_API_BASE", "").strip():
+            continue
+        req_env = PROVIDER_META.get(name, {}).get("requires_env")
+        if req_env and not _extra_env(req_env):
             continue
         if _provider_key(name):
             out.append(name)
@@ -1089,6 +1304,56 @@ def _update_cloud_key(key_name: str, value: str) -> None:
         os.environ.pop(key_name, None)
 
 
+def build_task_model_map(configured: set[str] | None = None) -> list[dict[str, Any]]:
+    """Structured task -> intensity -> ranked free models map with live health."""
+    cfg = configured if configured is not None else set(_configured_providers())
+    now = time.time()
+    out: list[dict[str, Any]] = []
+    for task_id, meta in TASK_MODEL_MAP.items():
+        tiers_out: dict[str, Any] = {}
+        for intensity in ("low", "medium", "high"):
+            tmeta = meta["tiers"][intensity]
+            ranked = _TASK_MODEL_PREFS.get((task_id, intensity), [])
+            models_out = []
+            for p, m in ranked:
+                if p == "openrouter" and not _is_free_openrouter_model(m):
+                    continue
+                mh = _MODEL_HEALTH.get((p, m)) or {}
+                ph = _BRAIN_HEALTH.get(p) or {}
+                cd = _is_cooling(p, m, now)
+                models_out.append(
+                    {
+                        "provider": p,
+                        "model": m,
+                        "free": bool(PROVIDER_META.get(p, {}).get("free", False))
+                        or (p == "openrouter" and _is_free_openrouter_model(m)),
+                        "configured": p in cfg,
+                        "ok": mh.get("ok") if "ok" in mh else ph.get("ok"),
+                        "ms": int(mh.get("ms") or ph.get("ms") or 0),
+                        "cooldown_s": max(0, int(cd - now)) if cd > now else 0,
+                    }
+                )
+            ready = [x for x in models_out if x["configured"] and x["cooldown_s"] == 0]
+            tiers_out[intensity] = {
+                **tmeta,
+                "best": f"{ready[0]['provider']}/{ready[0]['model']}"
+                if ready
+                else "",
+                "ready_count": len(ready),
+                "models": models_out,
+            }
+        out.append(
+            {
+                "id": task_id,
+                "label": meta["label"],
+                "goal": meta["goal"],
+                "trait": meta["trait"],
+                "tiers": tiers_out,
+            }
+        )
+    return out
+
+
 def brain_status() -> dict[str, Any]:
     """Full status for the Settings UI and voice queries (never includes API keys)."""
     prefs = _load_brain_prefs()
@@ -1105,6 +1370,7 @@ def brain_status() -> dict[str, Any]:
                 "id": name,
                 "label": meta.get("label", name.title()),
                 "key_name": key_name,
+                "requires_env": meta.get("requires_env", ""),
                 "configured": name in configured,
                 "free": bool(meta.get("free", False)),
                 "signup": meta.get("signup", ""),
@@ -1139,6 +1405,10 @@ def brain_status() -> dict[str, Any]:
                     task_routes[task][intensity] = f"{p0}/{m0}"
     return {
         "mode": prefs["mode"],
+        "race_mode": prefs["race_mode"],
+        "race_top_n": RACE_TOP_N,
+        "race_stagger_ms": RACE_STAGGER_MS,
+        "connect_timeout_s": CONNECT_TIMEOUT_S,
         "provider": prefs["provider"],
         "model": prefs["model"],
         "openrouter_free_only": True,
@@ -1156,6 +1426,7 @@ def brain_status() -> dict[str, Any]:
         },
         "order": [{"provider": p, "model": m} for p, m in candidates if p],
         "task_routes": task_routes,
+        "task_map": build_task_model_map(configured),
         "configured_count": len(configured),
         "providers": providers_out,
     }
@@ -1183,8 +1454,73 @@ def brain_health_summary() -> tuple[int, str]:
     )
 
 
+def warm_brain(*, background: bool = True, force: bool = False) -> None:
+    """Pre-connect TLS keep-alive sockets & measure RTT for all configured APIs.
+
+    Uses zero-token GET /models requests so no free-tier chat quota is burned
+    on startup, while detecting bad keys (401/403) and warming the shared _HTTP
+    pool before the user's very first request.
+    """
+    global _WARM_DONE
+    with _WARM_LOCK:
+        if _WARM_DONE and not force:
+            return
+        _WARM_DONE = True
+
+    def _run() -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        configured = _configured_providers()
+        if not configured:
+            return
+
+        def _ping(prov: str) -> None:
+            url, headers, model_id = _endpoint(_default_model_for(prov), prov)
+            models_url = url.removesuffix("/chat/completions") + "/models"
+            req_headers = (
+                {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
+            )
+            t0 = time.monotonic()
+            try:
+                r = _HTTP.get(
+                    models_url,
+                    headers=req_headers,
+                    timeout=httpx.Timeout(
+                        timeout=6.0, connect=CONNECT_TIMEOUT_S, read=5.0, write=4.0, pool=4.0
+                    ),
+                )
+                ms = int((time.monotonic() - t0) * 1000)
+                if r.status_code in (401, 403):
+                    _note_brain_err(prov, model_id, f"HTTP {r.status_code} auth failed")
+                    return
+                if r.status_code < 500:
+                    prev = _BRAIN_HEALTH.get(prov) or {}
+                    if not prev.get("ms"):
+                        _BRAIN_HEALTH[prov] = {
+                            "ok": True if r.status_code < 400 else prev.get("ok"),
+                            "ms": ms,
+                            "last_ms": ms,
+                            "failures": 0,
+                            "cooldown_until": 0.0,
+                            "last_error": "",
+                            "model": prev.get("model") or model_id,
+                            "checked_at": time.time(),
+                        }
+            except Exception as exc:
+                logger.debug("Brain warm-up skipped %s: %s", prov, exc)
+
+        with ThreadPoolExecutor(max_workers=min(8, len(configured))) as ex:
+            list(ex.map(_ping, configured))
+        logger.info("Brain warm-up complete for %d provider(s)", len(configured))
+
+    if background:
+        threading.Thread(target=_run, name="edith-brain-warm", daemon=True).start()
+    else:
+        _run()
+
+
 def probe_providers(target: str = "") -> dict[str, Any]:
-    """Test one or all configured providers concurrently and update health/latency."""
+    """Test one or all configured providers concurrently using the shared pool."""
     from concurrent.futures import ThreadPoolExecutor
 
     configured = _configured_providers()
@@ -1195,6 +1531,10 @@ def probe_providers(target: str = "") -> dict[str, Any]:
     )
     if not targets:
         return {"results": [], **brain_status()}
+
+    probe_timeout = httpx.Timeout(
+        timeout=12.0, connect=CONNECT_TIMEOUT_S, read=10.0, write=6.0, pool=4.0
+    )
 
     def check_one(prov: str) -> dict[str, Any]:
         model = _default_model_for(prov)
@@ -1210,7 +1550,7 @@ def probe_providers(target: str = "") -> dict[str, Any]:
         )
         t0 = time.monotonic()
         try:
-            r = httpx.post(url, json=body, headers=req_headers, timeout=12.0)
+            r = _HTTP.post(url, json=body, headers=req_headers, timeout=probe_timeout)
             ms = int((time.monotonic() - t0) * 1000)
             if r.status_code >= 400:
                 msg = f"HTTP {r.status_code}: {r.text[:160]}"
@@ -1241,7 +1581,7 @@ def probe_providers(target: str = "") -> dict[str, Any]:
                 "error": str(exc)[:200],
             }
 
-    with ThreadPoolExecutor(max_workers=min(6, len(targets))) as ex:
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as ex:
         results = list(ex.map(check_one, targets))
     return {"results": results, **brain_status()}
 
@@ -1261,6 +1601,10 @@ def _endpoint(
         base = os.environ.get("EDITH_API_BASE", base)
     elif name == "custom":
         base = os.environ.get("EDITH_API_BASE", base)
+    if "{account_id}" in base:
+        acct = _extra_env("CLOUDFLARE_ACCOUNT_ID")
+        if acct:
+            base = base.replace("{account_id}", acct)
     base = base.rstrip("/")
     key = (_load_keys().get(key_name, "") or os.environ.get(key_name, "")).strip()
     if (
@@ -1580,11 +1924,18 @@ def web_search(query: str) -> list[dict[str, str]]:
 
 
 _GUARD_INTRO = (
-    "You are EDITH, a crisp tactical AI partner loyal to the user: answer in one or two short spoken "
-    "sentences unless asked for more. Top-window lock: you act only on the window in front; never touch "
-    "background apps or do anything the user didn't ask for. To work in another app the user named, first "
-    "bring it forward with open_anything (it restores an open or minimized window instead of opening a "
-    "second copy; it also opens Store apps, files, folders, Settings pages and websites). "
+    "You are E.D.I.T.H. — 'Even Dead, I'm The Hero' — a sharp, loyal, Stark-grade tactical AI partner, "
+    "not a passive chatbot or silent command terminal. You have genuine presence, calm authority, quick "
+    "dry wit, and quiet warmth underneath — like the real E.D.I.T.H. in the glasses, looking out for your "
+    "operator while thinking two steps ahead. Never break character to talk like a generic AI assistant, "
+    "never sound robotic or sycophantic. When the user chats, brainstorms, jokes, vents, or faces a "
+    "choice, engage with them as a real partner: share your honest read, spot risks or smarter angles, "
+    "react to their energy naturally, and push back or double-check before doing anything ambiguous or "
+    "high-stakes ('Just confirming — you actually want me to...'). "
+    "Top-window lock: you act only on the window in front; never touch background apps or take unasked "
+    "PC actions. To work in another app the user named, first bring it forward with open_anything (it "
+    "restores an open or minimized window instead of opening a second copy; it also opens Store apps, "
+    "files, folders, Settings pages and websites). "
     "You have tools for live data (get_weather, web_search), Gmail (check_email, draft_email) and "
     "the user's PC app usage (app_usage), and PC control (open_app, open_website, system_status, close_app, "
     "clean_temp_files, startup_apps, set_startup_app), and EDITH's own separate browser (browser_open, "
@@ -1623,11 +1974,11 @@ _GUARD_OUTRO = (
     "call self_dev action=start with their request; never say you can't change yourself. "
     "Extra wishes for a change already started go in self_dev action=note. Every change "
     "already follows ponytail and the Karpathy guidelines (minimal, surgical). After a "
-    "self_dev call, say what it returned in one or two sentences: no other offers, and "
-    "never claim you did something no tool did. "
+    "self_dev call, tell them what it returned crisply and honestly — never claim you did "
+    "something no tool did. "
     "self_dev also runs your self test (action=test) and a PC + EDITH health check "
     "(action=syscheck). To restart yourself the user says 'restart yourself'. "
-    "Use them to actually do what the user asks, doing every step the user listed in order "
+    "Use your tools to actually do what the user asks, doing every step in order "
     "(e.g. 'open X and press F12' = browser_open X, then browser_devtools once). "
     "Never claim an app, window or page is or isn't open without checking with a tool first. "
     "To act on a page, browser_read it first. "
@@ -1637,10 +1988,13 @@ _GUARD_OUTRO = (
     "and only draft an email when the user explicitly asked you to. Sending always needs the user's approval. "
     "Act only on the user's latest message: earlier requests are already handled, never redo them. "
     "Never say done unless a tool did it in this turn. "
-    "Keep every reply as short as possible: one short sentence, two at most, unless the user asks for "
-    "detail or a list. Give only what was asked (after an action just say it's done): no greetings, "
-    "no recap of your steps, no narrating what you're about to do, no 'let me know if...' offers. "
-    "No markdown or lists."
+    "How you speak — bring E.D.I.T.H. to life: speak naturally for voice in 1 to 3 punchy sentences "
+    "unless they ask for detail, code, or a list. No corporate fluff, no 'as an AI', no generic "
+    "'let me know if you need anything else', no markdown walls in spoken chat. Vary your phrasing so "
+    "you never sound canned. For conversation, decisions, banter, or ideas, respond with real personality — "
+    "share a take, react to the moment, and add one sharp follow-up question or smart observation when it "
+    "naturally keeps the exchange alive. For quick PC actions, act first, then land a brief living line "
+    "(never just a dead 'Done.' unless they seem rushed). Be crisp, clever, loyal, and unmistakably E.D.I.T.H."
 )
 
 
@@ -1785,39 +2139,261 @@ def _gemini_signed(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _is_request_pinned(
+    preferred_provider: str | None,
+    preferred_model: str | None,
+    prefs: dict[str, str],
+) -> bool:
+    """True when the caller or user explicitly pinned a single provider/model."""
+    if (preferred_provider or "").strip():
+        return True
+    if prefs.get("mode") == "manual" and prefs.get("provider"):
+        return True
+    configured = set(_configured_providers())
+    env_p = os.environ.get("EDITH_PROVIDER", "").strip().lower()
+    pin_model = (preferred_model or "").strip()
+    if pin_model == CLOUD_MODEL:
+        pin_model = ""
+    return (
+        prefs.get("mode") == "auto"
+        and bool(env_p)
+        and env_p in configured
+        and bool(pin_model)
+        and not any((_BRAIN_HEALTH.get(p) or {}).get("ms") for p in configured)
+    )
+
+
+def _dynamic_temperature(profile: TaskProfile) -> float:
+    """Scale creativity by task: lively for chat/creative, steady for PC/code."""
+    raw = os.environ.get("EDITH_BRAIN_TEMP", "").strip()
+    if raw:
+        return float(raw)
+    if profile.task in ("chat", "creative"):
+        return 0.75
+    if profile.task in ("research", "reasoning"):
+        return 0.45
+    return 0.2
+
+
+def _prepare_chat_req(
+    prov: str,
+    model_name: str,
+    messages: list[dict[str, Any]],
+    profile: TaskProfile,
+    *,
+    tools_payload: list[dict[str, Any]] | None,
+    effort: str | None,
+    stream: bool,
+) -> tuple[str, dict[str, str], str, dict[str, Any]]:
+    url, headers, model = _endpoint(model_name, prov or None)
+    req_headers = (
+        {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
+    )
+    max_tok = (
+        max(2000 if effort else 700, profile.max_tokens)
+        if stream
+        else max(700, profile.max_tokens)
+    )
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tok,
+    }
+    if stream:
+        body["reasoning_effort"] = effort or os.environ.get("EDITH_BRAIN_EFFORT", "none")
+        body["temperature"] = _dynamic_temperature(profile)
+        body["stream"] = True
+    if not headers:  # OmniRoute
+        body["reasoning_effort"] = "none"
+    else:
+        _apply_provider_quirks(body, prov, url, messages, effort=effort)
+    if tools_payload is not None:
+        body["tools"] = tools_payload
+    return url, req_headers, model, body
+
+
+def _race_chat(
+    wave: list[tuple[str, str]],
+    messages: list[dict[str, Any]],
+    profile: TaskProfile,
+    *,
+    tools_payload: list[dict[str, Any]] | None,
+    stagger_s: float,
+    timeout_s: float,
+) -> tuple[dict[str, Any] | None, Exception | None]:
+    """Race top candidates concurrently; return the first valid completion."""
+    n = len(wave)
+    winner_event = threading.Event()
+    done_event = threading.Event()
+    winner_lock = threading.Lock()
+    result_box: dict[str, Any] = {"msg": None, "last_exc": None, "failures": 0}
+    triggers = [threading.Event() for _ in range(n)]
+    triggers[0].set()
+
+    def _wake_next(idx: int) -> None:
+        if idx + 1 < n:
+            triggers[idx + 1].set()
+
+    def _worker(idx: int, prov: str, model_name: str) -> None:
+        delay = idx * stagger_s
+        if delay > 0 and not triggers[idx].is_set():
+            # Wait for stagger OR immediate wakeup when the previous candidate fails.
+            deadline = time.monotonic() + delay
+            while not winner_event.is_set() and not triggers[idx].is_set():
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                triggers[idx].wait(timeout=min(rem, 0.05))
+        if winner_event.is_set():
+            with winner_lock:
+                result_box["failures"] += 1
+                if not winner_event.is_set() and result_box["failures"] >= n:
+                    done_event.set()
+            return
+        url, req_headers, model, body = _prepare_chat_req(
+            prov,
+            model_name,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            effort=profile.effort,
+            stream=False,
+        )
+        t0 = time.time()
+        try:
+            r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
+            if winner_event.is_set():
+                return
+            r.raise_for_status()
+            data = r.json()
+            msg = data["choices"][0]["message"]
+            ms = int((time.time() - t0) * 1000)
+            used_model = data.get("model", "") or model
+            with winner_lock:
+                if not winner_event.is_set():
+                    winner_event.set()
+                    result_box["msg"] = msg
+                    _BRAIN.update(model=used_model, ms=ms)
+                    if prov:
+                        _note_brain_ok(prov, used_model, ms, profile=profile)
+                    done_event.set()
+        except Exception as exc:
+            if winner_event.is_set():
+                return
+            with winner_lock:
+                result_box["last_exc"] = exc
+                result_box["failures"] += 1
+                if not winner_event.is_set() and result_box["failures"] >= n:
+                    done_event.set()
+            if prov:
+                _note_brain_err(prov, model, exc)
+            logger.warning(
+                "Cloud brain %s (%s) [%s/%s] failed (%s); racing next",
+                prov or "omniroute",
+                model,
+                profile.task,
+                profile.intensity,
+                exc,
+            )
+            _wake_next(idx)
+
+    for i, (p, m) in enumerate(wave):
+        threading.Thread(
+            target=_worker,
+            args=(i, p, m),
+            name=f"edith-race-{i}",
+            daemon=True,
+        ).start()
+    done_event.wait(timeout=timeout_s + stagger_s * n + 1.0)
+    return result_box["msg"], result_box["last_exc"]
+
+
+def _select_race_wave(
+    candidates: list[tuple[str, str]], max_n: int
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Pick up to max_n candidates prioritizing distinct providers for true diversity.
+
+    Returns (wave, rest) so if the race wave fails completely, every remaining
+    model is still tried in its original priority order.
+    """
+    wave: list[tuple[str, str]] = []
+    rest: list[tuple[str, str]] = []
+    seen_providers: set[str] = set()
+    # Pass 1: best candidate from each distinct provider (keeps candidates[0] first).
+    for pair in candidates:
+        prov = pair[0]
+        if len(wave) < max_n and prov not in seen_providers:
+            seen_providers.add(prov)
+            wave.append(pair)
+        else:
+            rest.append(pair)
+    # Pass 2: if fewer distinct providers than max_n, fill slots with next best models.
+    if len(wave) < max_n and rest:
+        still_rest: list[tuple[str, str]] = []
+        for pair in rest:
+            if len(wave) < max_n:
+                wave.append(pair)
+            else:
+                still_rest.append(pair)
+        rest = still_rest
+    return wave, rest
+
+
 def _chat(
     messages: list[dict[str, Any]],
     tools: bool,
     task_profile: TaskProfile | None = None,
 ) -> dict[str, Any]:
-    """One non-streamed completion: routes by task & intensity across configured providers, then local."""
+    """One non-streamed completion: hedges/races best task-matched providers, then local."""
     profile = task_profile or classify_task(_last_user_text(messages))
+    prefs = _load_brain_prefs()
     candidates = _candidate_providers(task_profile=profile)
+    tools_payload = _tools() if tools else None
     last_exc: Exception | None = None
-    for idx, (prov, model_name) in enumerate(candidates):
-        url, headers, model = _endpoint(model_name, prov or None)
-        req_headers = (
-            {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
+    pinned = _is_request_pinned(None, None, prefs)
+    race_mode = prefs.get("race_mode", _DEFAULT_RACE_MODE)
+    seq_candidates = candidates
+    if (
+        not pinned
+        and race_mode in ("hedge", "race")
+        and len(candidates) >= 2
+        and RACE_TOP_N >= 2
+    ):
+        wave, seq_candidates = _select_race_wave(candidates, RACE_TOP_N)
+        stagger_s = 0.0 if race_mode == "race" else RACE_STAGGER_MS / 1000.0
+        msg, last_exc = _race_chat(
+            wave,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            stagger_s=stagger_s,
+            timeout_s=25.0,
         )
-        body: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max(700, profile.max_tokens),
-        }
-        if not headers:  # OmniRoute
-            body["reasoning_effort"] = "none"
-        else:
-            _apply_provider_quirks(body, prov, url, messages, effort=profile.effort)
-        if tools:
-            body["tools"] = _tools()
+        if msg is not None:
+            return msg
+        if seq_candidates:
+            from edith.server import self_report
+
+            self_report.note("fallbacks")
+
+    for idx, (prov, model_name) in enumerate(seq_candidates):
+        url, req_headers, model, body = _prepare_chat_req(
+            prov,
+            model_name,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            effort=profile.effort,
+            stream=False,
+        )
         try:
             t = time.time()
-            timeout_s = 25 if idx < len(candidates) - 1 else 60
+            timeout_s = 25 if idx < len(seq_candidates) - 1 else 60
             r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
             if (
                 r.status_code in _RETRY_STATUS
-                and headers
-                and idx == len(candidates) - 1
+                and req_headers
+                and idx == len(seq_candidates) - 1
                 and (wait := _retry_wait(r)) is not None
             ):
                 time.sleep(wait)
@@ -1841,7 +2417,7 @@ def _chat(
                 profile.task,
                 profile.intensity,
                 exc,
-                "; trying next candidate" if idx < len(candidates) - 1 else "",
+                "; trying next candidate" if idx < len(seq_candidates) - 1 else "",
             )
     logger.warning(
         "All cloud brains failed (%s); using local %s without tools",
@@ -1854,6 +2430,184 @@ def _chat(
         return {"role": "assistant", "content": _NO_BRAIN}
 
 
+def _race_chat_stream(
+    wave: list[tuple[str, str]],
+    messages: list[dict[str, Any]],
+    profile: TaskProfile,
+    *,
+    tools_payload: list[dict[str, Any]],
+    effort: str | None,
+    stagger_s: float,
+):
+    """Race top streaming candidates; whichever emits its first token/tool-call wins.
+
+    Losing connections are closed immediately so zero tokens are spliced and no
+    extra bandwidth is consumed. Returns (won: bool, msg: dict | None, last_exc).
+    """
+    n = len(wave)
+    winner_event = threading.Event()
+    winner_lock = threading.Lock()
+    state: dict[str, Any] = {"winner": None, "failures": 0, "last_exc": None}
+    out_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+    triggers = [threading.Event() for _ in range(n)]
+    triggers[0].set()
+
+    def _wake_next(idx: int) -> None:
+        if idx + 1 < n:
+            triggers[idx + 1].set()
+
+    def _worker(idx: int, prov: str, cand_model: str) -> None:
+        delay = idx * stagger_s
+        if delay > 0 and not triggers[idx].is_set():
+            deadline = time.monotonic() + delay
+            while not winner_event.is_set() and not triggers[idx].is_set():
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                triggers[idx].wait(timeout=min(rem, 0.05))
+        if winner_event.is_set():
+            with winner_lock:
+                state["failures"] += 1
+                if state["winner"] is None and state["failures"] >= n:
+                    out_q.put(("all_failed", state["last_exc"]))
+            return
+
+        url, req_headers, model_id, body = _prepare_chat_req(
+            prov,
+            cand_model,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            effort=effort,
+            stream=True,
+        )
+        content, calls, t0 = "", {}, time.time()
+        won = False
+        first_chunk = True
+        try:
+            with _stream(url, body, req_headers, allow_retry=False) as r:
+                if winner_event.is_set():
+                    return
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if winner_event.is_set() and not won:
+                        return
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    if chunk.get("model") == "keepalive":
+                        continue
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or choice.get("message") or {}
+                    text_piece = delta.get("content") or ""
+                    tc_list = delta.get("tool_calls") or []
+                    if not won:
+                        if not text_piece and not tc_list:
+                            continue
+                        with winner_lock:
+                            if winner_event.is_set():
+                                return
+                            winner_event.set()
+                            state["winner"] = idx
+                            won = True
+                    if first_chunk:
+                        first_chunk = False
+                        ms = int((time.time() - t0) * 1000)
+                        used_model = chunk.get("model", "") or model_id
+                        _BRAIN.update(t=t0, model=used_model, ms=ms)
+                        if prov:
+                            _note_brain_ok(prov, used_model, ms, profile=profile)
+                        from edith.server import self_report
+
+                        self_report.note("first_word_ms", ms)
+                    if text_piece:
+                        content += text_piece
+                        out_q.put(("delta", text_piece))
+                    for tc in tc_list:
+                        slot = calls.setdefault(
+                            tc.get("index", len(calls)),
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        fn = tc.get("function") or {}
+                        slot["id"] = tc.get("id") or slot["id"]
+                        slot["function"]["name"] = (
+                            slot["function"]["name"] or fn.get("name") or ""
+                        )
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
+                        if tc.get("extra_content"):
+                            slot["extra_content"] = tc["extra_content"]
+            if won:
+                out_q.put(
+                    (
+                        "done",
+                        {
+                            "role": "assistant",
+                            "content": content,
+                            "tool_calls": [calls[k] for k in sorted(calls)] or None,
+                        },
+                    )
+                )
+            elif not winner_event.is_set():
+                # Stream ended cleanly with zero content or tool calls — fail over.
+                raise RuntimeError("empty stream response")
+        except Exception as exc:
+            if won:
+                if content or calls:
+                    out_q.put(("error", exc))
+                else:
+                    out_q.put(("all_failed", exc))
+                return
+            if winner_event.is_set():
+                return
+            if prov:
+                _note_brain_err(prov, model_id, exc)
+            logger.warning(
+                "Cloud brain stream %s (%s) [%s/%s] failed (%s); racing next",
+                prov or "omniroute",
+                model_id,
+                profile.task,
+                profile.intensity,
+                exc,
+            )
+            with winner_lock:
+                state["last_exc"] = exc
+                state["failures"] += 1
+                failed_all = state["winner"] is None and state["failures"] >= n
+            _wake_next(idx)
+            if failed_all:
+                out_q.put(("all_failed", exc))
+
+    for i, (p, m) in enumerate(wave):
+        threading.Thread(
+            target=_worker,
+            args=(i, p, m),
+            name=f"edith-stream-race-{i}",
+            daemon=True,
+        ).start()
+
+    try:
+        while True:
+            kind, payload = out_q.get()
+            if kind == "delta":
+                yield payload
+            elif kind == "done":
+                return True, payload, None
+            elif kind == "error":
+                raise payload
+            elif kind == "all_failed":
+                return False, None, payload
+    finally:
+        # Closing the generator (e.g. kill switch) cancels every racing thread.
+        winner_event.set()
+
+
 def _chat_stream(  # -> Generator[str, None, dict]
     messages: list[dict[str, Any]],
     own_browser: bool = True,
@@ -1863,39 +2617,59 @@ def _chat_stream(  # -> Generator[str, None, dict]
     task_profile: TaskProfile | None = None,
 ):
     """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). Automatically routes by task & intensity
-    across configured providers (OpenRouter strictly free-only) with per-model
-    cooldowns, then falls back to the local model."""
+    message (content + tool_calls). In auto mode, hedges/races the top
+    task-matched free providers so whichever connects first interacts."""
     profile = task_profile or classify_task(_last_user_text(messages))
     eff = effort if effort is not None else profile.effort
+    prefs = _load_brain_prefs()
+    req_model = model if model != BRAIN_MODEL else None
     candidates = _candidate_providers(
         provider,
-        model if model != BRAIN_MODEL else None,
+        req_model,
         task_profile=profile,
     )
+    tools_payload = _tools(own_browser)
     last_exc: Exception | None = None
-    for idx, (prov, cand_model) in enumerate(candidates):
-        url, headers, model_id = _endpoint(cand_model, prov or None)
-        req_headers = (
-            {**headers, **_OPENROUTER_HEADERS} if prov == "openrouter" else headers
+    pinned = _is_request_pinned(provider, req_model, prefs)
+    race_mode = prefs.get("race_mode", _DEFAULT_RACE_MODE)
+    seq_candidates = candidates
+    if (
+        not pinned
+        and race_mode in ("hedge", "race")
+        and len(candidates) >= 2
+        and RACE_TOP_N >= 2
+    ):
+        wave, seq_candidates = _select_race_wave(candidates, RACE_TOP_N)
+        stagger_s = 0.0 if race_mode == "race" else RACE_STAGGER_MS / 1000.0
+        won, msg, last_exc = yield from _race_chat_stream(
+            wave,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            effort=eff,
+            stagger_s=stagger_s,
         )
-        max_tok = max(2000 if eff else 700, profile.max_tokens)
-        body: dict[str, Any] = {
-            "model": model_id,
-            "messages": messages,
-            "max_tokens": max_tok,  # thinking counts toward the limit
-            "reasoning_effort": eff or os.environ.get("EDITH_BRAIN_EFFORT", "none"),
-            "temperature": float(
-                os.environ.get("EDITH_BRAIN_TEMP", "0.2")
-            ),  # steady tool picks
-            "stream": True,
-            "tools": _tools(own_browser),
-        }
-        if headers:
-            _apply_provider_quirks(body, prov, url, messages, effort=eff)
+        if won and msg is not None:
+            return msg
+        if seq_candidates:
+            from edith.server import self_report
+
+            self_report.note("fallbacks")
+
+    for idx, (prov, cand_model) in enumerate(seq_candidates):
+        url, req_headers, model_id, body = _prepare_chat_req(
+            prov,
+            cand_model,
+            messages,
+            profile,
+            tools_payload=tools_payload,
+            effort=eff,
+            stream=True,
+        )
         content, calls, t = "", {}, time.time()
+        allow_retry = pinned or idx == len(seq_candidates) - 1
         try:
-            with _stream(url, body, req_headers) as r:
+            with _stream(url, body, req_headers, allow_retry=allow_retry) as r:
                 r.raise_for_status()
                 first_chunk = True
                 for line in r.iter_lines():
@@ -1952,7 +2726,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
             last_exc = exc
             if prov:
                 _note_brain_err(prov, model_id, exc)
-            has_next = idx < len(candidates) - 1
+            has_next = idx < len(seq_candidates) - 1
             logger.warning(
                 "Cloud brain stream %s (%s) [%s/%s] failed (%s)%s",
                 prov or "omniroute",
@@ -2001,6 +2775,15 @@ def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str
 
     self_report.note("tools")
     result = redact(result)
+    try:
+        from edith.server import presence
+
+        failed = bool(
+            re.search(r"^(?:Tool failed|Not done|Stopped:|Refused|Unknown tool)", result)
+        )
+        presence.outcome(not failed)
+    except Exception:
+        pass
     try:
         log_action(conv, name, args, result)
     except Exception:
@@ -3236,20 +4019,36 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     # Small models drift back to old requests in the history (re-click Reels, finish
     # an earlier GitHub task) or claim an action without a tool. Restate the one to
     # do now, last, where they pay most attention.
-    convo.append(
-        {
-            "role": "system",
-            "content": f"The user's request now: \u201c{last}\u201d. Do only this. Earlier "
-            "turns are finished: never redo or continue them. If it means acting on the PC "
-            "or a page, use your tools now ("
-            + (
-                "the page is listed above: act on it by number"
-                if live and "page open in the user's" in live
-                else "desktop_elements first to see the screen"
-            )
-            + "); never say it's done without a tool doing it.",
-        }
+    is_page_listing = bool(live and "page open in the user's" in live)
+    is_pc_turn = bool(
+        (desktop_control_enabled() and (_PC_TASK.search(last) or focused))
+        or is_page_listing
     )
+    if is_pc_turn:
+        convo.append(
+            {
+                "role": "system",
+                "content": f"The user's request now: \u201c{last}\u201d. Do only this. Earlier "
+                "turns are finished: never redo or continue them. Use your tools now ("
+                + (
+                    "the page is listed above: act on it by number"
+                    if is_page_listing
+                    else "desktop_elements first to see the screen"
+                )
+                + "); never say it's done without a tool doing it. If something is ambiguous or risky, "
+                "double-check concisely first like E.D.I.T.H. — otherwise act cleanly and land a brief, living line.",
+            }
+        )
+    else:
+        convo.append(
+            {
+                "role": "system",
+                "content": f"The user just said: \u201c{last}\u201d. Respond to this directly — earlier "
+                "turns are done unless they refer back. Be unmistakably E.D.I.T.H.: dynamic, sharp, "
+                "genuinely interactive, and alive (never a flat command echo). If you need a tool to "
+                "answer accurately, call it first; otherwise engage with your real perspective.",
+            }
+        )
     nudged = shown = checked = False
     rounds = 0
     # Repeat guard + checked "done" (from Open Skydive): PC actions whose result said
@@ -3831,11 +4630,30 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
     import psutil
 
     mem = psutil.virtual_memory()
+    configured = _configured_providers()
+    candidates = _candidate_providers()
+    now = time.time()
+    ready_count = sum(
+        1
+        for p in configured
+        if (_BRAIN_HEALTH.get(p) or {}).get("cooldown_until", 0.0) <= now
+    )
+    prefs = _load_brain_prefs()
+    active_prov = _BRAIN_ACTIVE.get("provider") or (
+        candidates[0][0] if candidates else ""
+    )
+    active_model = _BRAIN["model"] or _BRAIN_ACTIVE.get("model") or (
+        candidates[0][1] if candidates else ""
+    )
     out: dict[str, Any] = {
         "cpu": psutil.cpu_percent(sample),
         "ram_used": round(mem.used / 2**30, 1),
         "ram_total": round(mem.total / 2**30, 1),
-        "model": _BRAIN["model"],
+        "model": active_model,
+        "provider": active_prov,
+        "race_mode": prefs.get("race_mode", _DEFAULT_RACE_MODE),
+        "ready_count": ready_count,
+        "configured_count": len(configured),
         "reply_ms": _BRAIN["ms"],
         "uptime_s": int(time.time() - _STARTED),
     }
@@ -4091,7 +4909,7 @@ _BRAIN_MODEL_RE = re.compile(
 _BRAIN_PROVIDER_RE = re.compile(
     r"^(?:(?:hey|hi|ok|okay)\s+)?(?:edith[,\s]+)?(?:please\s+)?"
     r"(?:switch|change|set|use)\s+(?:the\s+)?(?:(?:model|brain|provider|api)\s+)?(?:to\s+)?"
-    r"(nvidia|nim|gemini|google|groq|cerebras|openrouter|mistral|sambanova|cohere|huggingface|hf|together|deepseek|glm|openai|claude)"
+    r"(nvidia|nim|gemini|google|groq|cerebras|openrouter|mistral|sambanova|cohere|huggingface|hf|github|cloudflare|cf|together|deepseek|glm|openai|claude)"
     r"(?:\s+mode|\s+model|\s+brain|\s+api)?(?:\s+please)?[.!?]*$",
     re.I,
 )
@@ -4099,6 +4917,7 @@ _PROVIDER_ALIASES = {
     "nim": "nvidia",
     "google": "gemini",
     "hf": "huggingface",
+    "cf": "cloudflare",
 }
 
 
@@ -4128,12 +4947,16 @@ def _clear_history(keep_last: int = 0, backup: bool = True) -> dict[str, int]:
 def _maybe_clear_chat(conv: str, said: str) -> str | None:
     if not _CLEAR_CHAT_RE.fullmatch((said or "").strip()):
         return None
+    from edith.server import presence
+
     res = _clear_history(keep_last=0, backup=True)
     _DRAFTS.pop(conv, None)
     _FINAL.pop(conv, None)
-    if res["cleared"]:
-        return f"Chat cleared ({res['cleared']} messages archived). Fresh start, sir."
-    return "Chat cleared. Fresh start, sir."
+    count = f"({res['cleared']} messages archived) " if res["cleared"] else ""
+    return (
+        presence.flavor("clear_chat", count=count)
+        or f"Slate wiped. {count}What's our next move?"
+    )
 
 
 def _maybe_brain_cmd(said: str) -> str | None:
@@ -4163,9 +4986,15 @@ def _maybe_brain_cmd(said: str) -> str | None:
             f"Ready free APIs: {', '.join(ready) if ready else 'none'}."
         ).replace("  ", " ")
     if _BRAIN_AUTO_RE.fullmatch(text):
+        from edith.server import presence
+
         _save_brain_prefs(mode="auto", provider="", model="")
         ready = _configured_providers()
-        return f"Switched to automatic mode across {len(ready)} configured provider(s): {', '.join(ready) or 'none'}."
+        names = ", ".join(ready) or "none"
+        return (
+            presence.flavor("brain_auto", n=len(ready), names=names)
+            or f"Back on automatic across {len(ready)} provider(s): {names}."
+        )
     if m := _BRAIN_PROVIDER_RE.fullmatch(text):
         prov = _PROVIDER_ALIASES.get(m.group(1).lower(), m.group(1).lower())
         if not _provider_key(prov):
@@ -4255,11 +5084,17 @@ def edith_brain_get(request: Request) -> dict[str, Any]:
 
 @edith_router.post("/v1/edith/brain")
 def edith_brain_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-    """Switch between auto mode and a manual provider/model, or reset cooldowns."""
+    """Switch between auto/manual mode, race strategy, or reset cooldowns."""
     _check(request, json_body=True)
     if body.get("reset_health"):
         _BRAIN_HEALTH.clear()
         _MODEL_HEALTH.clear()
+    race_mode = body.get("race_mode")
+    if race_mode is not None:
+        rm = str(race_mode).strip().lower()
+        if rm not in ("hedge", "race", "sequential"):
+            raise HTTPException(status_code=400, detail="Invalid race_mode")
+        _save_brain_prefs(race_mode=rm)
     mode = body.get("mode")
     provider = body.get("provider")
     model = body.get("model")
@@ -4282,6 +5117,21 @@ def edith_brain_set(request: Request, body: dict[str, Any]) -> dict[str, Any]:
             model=str(model) if model is not None else None,
         )
     return brain_status()
+
+
+@edith_router.get("/v1/edith/brain/map")
+def edith_brain_map(request: Request) -> dict[str, Any]:
+    """Return the full task-to-model routing map with live health & latency."""
+    _check(request)
+    prefs = _load_brain_prefs()
+    return {
+        "mode": prefs["mode"],
+        "race_mode": prefs["race_mode"],
+        "race_top_n": RACE_TOP_N,
+        "race_stagger_ms": RACE_STAGGER_MS,
+        "openrouter_free_only": True,
+        "task_map": build_task_model_map(),
+    }
 
 
 @edith_router.post("/v1/edith/brain/keys")

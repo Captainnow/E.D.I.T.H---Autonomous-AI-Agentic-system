@@ -484,9 +484,10 @@ def create_app(
     app.include_router(analytics_router)
     from edith import edith_voice
     from edith.server import app_tracker, assistant_tools, kill_switch, presence
-    from edith.server.edith_brain import edith_router
+    from edith.server.edith_brain import edith_router, warm_brain
 
     app.include_router(edith_router)
+    warm_brain()  # pre-connect TLS sockets & measure RTT (zero chat tokens)
     edith_voice.warm()  # first spoken reply otherwise waits on scipy's import
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief

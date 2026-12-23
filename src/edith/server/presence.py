@@ -59,14 +59,86 @@ _FRUSTRATION = re.compile(
     r"(does ?n.?t|is ?n.?t|not) work(ing)?|ugh|wtf|again\?|why did you)\b",
     re.I,
 )
+_BANTER = re.compile(
+    r"\b(haha+|hehe+|lol+|lmao|rofl|bro|buddy|roast|joke|tease|bored|entertain|"
+    r"tony|stark|iron\s*man|spider[\s-]*man|peter\s*parker|jarvis|friday|avengers|"
+    r"glasses|drones?|even\s*dead|hero|cheeky|sassy|vibe)\b",
+    re.I,
+)
+_EXCITED = re.compile(
+    r"\b(finally|nailed\s+it|shipped|we\s+did\s+it|let'?s\s+go|hype|pumped|"
+    r"it\s+worked|boom|woohoo|heck\s+yes|crushed\s+it|victory)\b",
+    re.I,
+)
+_STRESSED = re.compile(
+    r"\b(stuck|tired|exhausted|overwhelmed|stressed|deadline|burn(?:ed|t)?\s*out|"
+    r"can'?t\s+figure|losing\s+my\s+mind|too\s+much|panicking|fried|drained|mess)\b",
+    re.I,
+)
+_REFLECTIVE = re.compile(
+    r"\b(lonely|sad|miss(?:ing)?|worried|anxious|scared|rough\s+day|bad\s+day|"
+    r"heavy|can'?t\s+sleep|thinking\s+about|feel(?:ing)?\s+(?:down|lost|weird|alone)|"
+    r"meaning\s+of|honest(?:ly)?)\b",
+    re.I,
+)
+_CURIOUS = re.compile(
+    r"(?:\?\s*$|\b(?:what\s+do\s+you\s+think|your\s+take|your\s+opinion|should\s+i|"
+    r"would\s+you|help\s+me\s+decide|brainstorm|idea|recommend|advice|honest\s+take|"
+    r"better\s+option|pros\s+and\s+cons|compare|wonder(?:ing)?)\b)",
+    re.I,
+)
 _TONE = {
-    "bright": "You're in high spirits: warm, a touch playful.",
-    "composed": "You're composed: crisp, calm, quietly witty.",
-    "watchful": "You're quietly watchful of the user's wellbeing: still crisp, gently caring.",
-    "concerned": "Things went wrong recently and the user may be frustrated: be steady, own "
-    "any mistake in a few words, no jokes, focus on fixing it.",
-    "quiet": "It's the small hours: keep it low-key and brief.",
+    "bright": "You're in great spirits: sharp, warm, quietly playful, Stark-style dry wit.",
+    "composed": "You're composed and razor-sharp: calm authority, understated wit, genuinely engaged.",
+    "watchful": "You're keeping an eye on your operator: crisp, loyal, gently looking out for them without nagging.",
+    "concerned": "Things went wrong recently and the user may be frustrated: stay steady, own "
+    "any mistake in a few words, drop the jokes, and lock in on fixing it together.",
+    "quiet": "It's the small hours: softer edge, low-key, loyal company in the quiet.",
 }
+_ENERGY_IMPULSE = {
+    "banter": "They're bantering — match their energy with quick, deadpan Stark-style wit. Feel like a sharp partner in their ear, not a script.",
+    "stressed": "They're under pressure — be the steady voice in their ear, ground them briefly, and offer one sharp tactical next move.",
+    "excited": "They just hit a win — match the spark with a crisp, genuinely proud reaction rather than a flat acknowledgment.",
+    "curious": "Think WITH them, not just for them: give a real opinion, flag an angle they haven't considered, and toss one sharp follow-up question when it sparks momentum.",
+    "reflective": "Slow down and be genuinely present — respond warmly and honestly, without rushing into fixes unless they ask.",
+    "conversational": "Keep the dialogue alive and natural — react like a real co-pilot with personality, not a command terminal.",
+    "tactical": "Stay razor-sharp and action-first — execute cleanly, then land a brief, living E.D.I.T.H. beat (and flag anything risky or ambiguous before blindly committing).",
+}
+_FLAVOR_LINES: dict[str, tuple[str, ...]] = {
+    "clear_chat": (
+        "Slate wiped. {count}Archived and out of your way — what's our next move?",
+        "Clean board. {count}Ready whenever you are.",
+        "Fresh channel, sir. {count}No baggage from the last run.",
+    ),
+    "brain_auto": (
+        "Back on automatic — racing across {n} configured provider(s): {names}. Fastest clean link gets the mic.",
+        "Auto-routing engaged across {n} provider(s): {names}. I'll pick the sharpest brain for each call.",
+    ),
+}
+
+
+def detect_energy(text: str) -> str:
+    """Read the conversational energy behind a user message."""
+    raw = (text or "").strip()
+    if not raw:
+        return "conversational"
+    if _FRUSTRATION.search(raw) or _STRESSED.search(raw):
+        return "stressed"
+    if _EXCITED.search(raw):
+        return "excited"
+    if _BANTER.search(raw):
+        return "banter"
+    if _REFLECTIVE.search(raw):
+        return "reflective"
+    if _CURIOUS.search(raw):
+        return "curious"
+    if len(raw.split()) <= 5 and re.match(
+        r"^(?:open|close|play|pause|mute|unmute|lock|set|scroll|click|type|press|switch|next|previous|skip|turn|restart|run)\b",
+        raw,
+        re.I,
+    ):
+        return "tactical"
+    return "conversational"
 
 
 def _pretty(seconds: float) -> str:
@@ -114,6 +186,9 @@ class Presence:
         self.switches: deque[float] = deque(maxlen=200)
         self.last_nudge = self.last_break_nudge = 0.0
         self._greet, self._gap = False, 0.0
+        self.last_energy = "conversational"
+        self.session_turns = 0
+        self._flavor_idx: dict[str, int] = {}
 
     # -- persistence ---------------------------------------------------------------
     def _load(self) -> None:
@@ -185,10 +260,21 @@ class Presence:
                 != datetime.fromtimestamp(now).date()
             )
             self._greet = self._gap >= AWAY_GREET_S or new_day
+            if self._greet:
+                self.session_turns = 0
+            self.session_turns += 1
+            energy = detect_energy(text or "")
+            self.last_energy = energy
             if _FRUSTRATION.search(text or ""):
                 self._shift(-0.3, now)
             elif _PRAISE.search(text or ""):
                 self._shift(0.25, now)
+            elif energy == "excited":
+                self._shift(0.12, now)
+            elif energy == "banter":
+                self._shift(0.08, now)
+            elif energy == "stressed":
+                self._shift(-0.08, now)
             self.last_user = now
             self._save()
 
@@ -216,12 +302,14 @@ class Presence:
         return apps.most_common(1)[0][0] if apps else ""
 
     def hint(self) -> str:
-        """One system line for the next reply: her mood, the moment, your day."""
+        """One system line for the next reply: mood, energy impulse, the moment, your day."""
         with self.lock:
             now = self.clock()
             mood = self.mood(now)
             hour = datetime.fromtimestamp(now).hour
             parts = [f"Your inner state right now: {mood}. {_TONE[mood]}"]
+            if impulse := _ENERGY_IMPULSE.get(self.last_energy):
+                parts.append(impulse)
             if self._greet:
                 away = (
                     f"after {_pretty(self._gap)} away"
@@ -231,6 +319,14 @@ class Presence:
                 parts.append(
                     f"The user is back {away}; open with one brief, natural "
                     f"{_part_of_day(hour)} greeting, then answer."
+                )
+            elif self.session_turns >= 4 and self.last_energy in (
+                "banter",
+                "curious",
+                "conversational",
+            ):
+                parts.append(
+                    "You're mid-flow together — keep the chemistry natural and vary how you open and close."
                 )
             st = self.streak(now)
             if st >= 30 * 60:
@@ -242,6 +338,16 @@ class Presence:
                 )
             parts.append("Let this shape your tone; never mention this note.")
             return " ".join(parts)
+
+    def flavor(self, kind: str, **kwargs: object) -> str:
+        """Pick a varied, non-repetitive E.D.I.T.H. line for instant events."""
+        options = _FLAVOR_LINES.get(kind) or ()
+        if not options:
+            return ""
+        with self.lock:
+            idx = self._flavor_idx.get(kind, 0) % len(options)
+            self._flavor_idx[kind] = idx + 1
+            return options[idx].format(**kwargs)
 
     def nudge(
         self, *, focus_active: bool = False, now: float | None = None
@@ -351,6 +457,14 @@ def outcome(ok: bool) -> None:
 def current_mood() -> str:
     try:
         return get().mood() if enabled() else ""
+    except Exception:
+        return ""
+
+
+def flavor(kind: str, **kwargs: object) -> str:
+    """Varied, non-repetitive E.D.I.T.H. phrasing for instant events."""
+    try:
+        return get().flavor(kind, **kwargs) if enabled() else ""
     except Exception:
         return ""
 

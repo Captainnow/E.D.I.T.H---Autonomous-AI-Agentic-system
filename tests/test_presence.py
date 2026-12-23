@@ -150,3 +150,49 @@ def test_note_user_is_off_with_the_switch(monkeypatch):
     monkeypatch.setenv("EDITH_PRESENCE", "0")
     assert pr.note_user("hello") == ""
     assert pr.current_mood() == ""
+
+
+def test_detect_energy_and_dynamic_impulses(p, clock):
+    assert pr.detect_energy("haha okay tony stark") == "banter"
+    assert pr.detect_energy("I'm stuck and exhausted with this deadline") == "stressed"
+    assert pr.detect_energy("boom it worked finally!") == "excited"
+    assert pr.detect_energy("what do you think should I ship this?") == "curious"
+    assert pr.detect_energy("feeling lonely tonight") == "reflective"
+    assert pr.detect_energy("open chrome") == "tactical"
+
+    p.on_user("haha nice one jarvis")
+    assert "bantering" in p.hint()
+    clock.advance(20)
+    p.on_user("what do you think I should build next?")
+    assert "Think WITH them" in p.hint()
+    clock.advance(20)
+    p.on_user("boom we shipped it!")
+    assert "win" in p.hint()
+
+
+def test_session_rapport_and_flavor_rotation(p, clock):
+    for msg in ("hey", "how's it going", "tell me more", "what about that?"):
+        p.on_user(msg)
+        clock.advance(10)
+    assert "mid-flow" in p.hint()
+    first = p.flavor("clear_chat", count="")
+    second = p.flavor("clear_chat", count="")
+    assert first and second and first != second
+
+
+def test_edith_marvel_persona_and_dynamic_temperature(monkeypatch):
+    from edith.server import edith_brain as b
+
+    prompt = b._guard_prompt()
+    assert "Even Dead, I'm The Hero" in prompt
+    assert "dynamic" in prompt.lower() or "personality" in prompt.lower()
+    monkeypatch.delenv("EDITH_BRAIN_TEMP", raising=False)
+    assert b._dynamic_temperature(b.classify_task("hello")) >= 0.7
+    assert b._dynamic_temperature(b.classify_task("open chrome and click settings")) == 0.2
+    assert b._dynamic_temperature(b.classify_task("fix this python bug")) == 0.2
+    assert (
+        b._dynamic_temperature(
+            b.classify_task("compare pros and cons of remote vs office work")
+        )
+        == 0.45
+    )

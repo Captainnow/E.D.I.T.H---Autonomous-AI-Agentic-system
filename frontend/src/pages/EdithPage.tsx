@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { ChevronDown, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, RefreshCw, Send, Settings2, Square, Trash2, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, clearHistory, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
-import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainStatus } from '../lib/brain';
+import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainRaceMode, type BrainStatus } from '../lib/brain';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
@@ -292,6 +292,7 @@ export function EdithPage() {
   const [brainBusy, setBrainBusy] = useState(false);
   const [brainMsg, setBrainMsg] = useState('');
   const [showKeys, setShowKeys] = useState(false);
+  const [showMap, setShowMap] = useState(false);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [manualModel, setManualModel] = useState('');
   const refreshBrain = useCallback(async () => {
@@ -467,6 +468,7 @@ export function EdithPage() {
   // Live machine + brain stats for the System card; CPU history drives its sparkline.
   type Stats = {
     cpu: number; ram_used: number; ram_total: number; model: string; reply_ms: number; uptime_s: number;
+    provider?: string; race_mode?: string; ready_count?: number; configured_count?: number;
     gpu?: { name: string; util: number; vram_used: number; vram_total: number };
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
       checks?: { name: string; ok: boolean; section: string }[] } | null;
@@ -613,10 +615,16 @@ export function EdithPage() {
   useEffect(() => bedRef.current(), [settings.sounds, settings.soundVolume, look]);
   useEffect(() => () => earRef.current.setMode('idle'), []); // leaving the page: silence
   // Browsers keep audio off until the first click or key on the page.
+  // Unlock both the UI sound-effects context AND the speech playback context.
   useEffect(() => {
-    const unlock = () => earRef.current.unlock();
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
+    const unlock = () => {
+      earRef.current.unlock();
+      if (ctxRef.current?.state === 'suspended') {
+        void ctxRef.current.resume().catch(() => undefined);
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
@@ -916,7 +924,13 @@ export function EdithPage() {
   const playKokoro = useCallback(async (blob: Blob, runId: number) => {
     const ctx = ctxRef.current ?? new AudioContext();
     ctxRef.current = ctx;
-    if (!outAnalyserRef.current) {
+    if (ctx.state === 'suspended') {
+      await Promise.race([
+        ctx.resume(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('AudioContext suspended')), 1500)),
+      ]);
+    }
+    if (!outAnalyserRef.current || outAnalyserRef.current.context !== ctx) {
       const out = ctx.createAnalyser();
       out.fftSize = 1024;
       out.connect(ctx.destination);
@@ -1056,8 +1070,16 @@ export function EdithPage() {
           const blob = await audio;
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
-          if (engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
+          if (engine !== 'browser' && blob) {
+            try {
+              await playKokoro(blob, runId);
+            } catch (err) {
+              console.warn('EDITH audio playback failed; falling back to browser voice', err);
+              await playBrowser(clean, runId);
+            }
+          } else {
+            await playBrowser(clean, runId);
+          }
         });
       };
 
@@ -2077,7 +2099,21 @@ export function EdithPage() {
           )}
           <dl>
             <dt>Model</dt>
-            <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'edith-free' ? 'Cloud · auto-fallback' : 'Local only'}</dd>
+            <dd
+              title={
+                stats?.model
+                  ? `${stats.provider ? `${stats.provider} / ` : ''}${stats.model}${stats.race_mode ? ` (${stats.race_mode})` : ''}${stats.configured_count ? ` · ${stats.ready_count ?? 0}/${stats.configured_count} APIs ready` : ''}`
+                  : undefined
+              }
+            >
+              {stats?.model
+                ? `${stats.model.split('/').pop()}${stats.race_mode ? ` · ${stats.race_mode}` : ''}`
+                : settings.model !== 'edith-free'
+                  ? 'Local only'
+                  : stats?.configured_count === 0
+                    ? 'No API keys yet'
+                    : 'Auto · warming…'}
+            </dd>
             {stats?.gpu && <><dt>Graphics</dt><dd>{stats.gpu.name}</dd></>}
             <dt>Speed</dt>
             <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : 'no reply yet'}</dd>
@@ -2338,6 +2374,37 @@ export function EdithPage() {
                   </select>
                 </label>
 
+                {brain.mode === 'auto' && (
+                  <label>
+                    Connect strategy
+                    <select
+                      value={brain.race_mode || 'hedge'}
+                      disabled={brainBusy}
+                      onChange={async (e) => {
+                        const race_mode = e.target.value as BrainRaceMode;
+                        setBrainBusy(true);
+                        setBrainMsg('');
+                        const st = await setBrainConfig({ race_mode });
+                        if (st) {
+                          setBrain(st);
+                          setBrainMsg(
+                            race_mode === 'race'
+                              ? `Racing top ${st.race_top_n ?? 3} free models simultaneously — first to connect wins.`
+                              : race_mode === 'hedge'
+                                ? `Hedging top ${st.race_top_n ?? 3} models (${st.race_stagger_ms ?? 200} ms stagger).`
+                                : 'Sequential fallback in task priority order.',
+                          );
+                        }
+                        setBrainBusy(false);
+                      }}
+                    >
+                      <option value="hedge">Fast Hedge (best model first, race backup after {brain.race_stagger_ms ?? 200} ms)</option>
+                      <option value="race">Instant Race (connect top {brain.race_top_n ?? 3} at once — fastest wins)</option>
+                      <option value="sequential">Sequential (one by one, lowest quota use)</option>
+                    </select>
+                  </label>
+                )}
+
                 {brain.mode === 'manual' && (
                   <>
                     <label>
@@ -2419,12 +2486,41 @@ export function EdithPage() {
                   >
                     <RefreshCw size={14} aria-hidden /> Test all keys
                   </button>
+                  <button className="jv-reset" onClick={() => setShowMap((v) => !v)}>
+                    {showMap ? 'Hide task map' : 'Task model map'}
+                  </button>
                   <button className="jv-reset" onClick={() => setShowKeys((v) => !v)}>
                     {showKeys ? 'Hide API keys' : 'Manage API keys'}
                   </button>
                 </div>
 
                 {brainMsg && <p className="jv-hint">{brainMsg}</p>}
+
+                {showMap && brain.task_map && (
+                  <div className="jv-task-map">
+                    {brain.task_map.map((t) => (
+                      <div key={t.id} className="jv-tmap-card">
+                        <div className="jv-tmap-head">
+                          <b>{t.label}</b>
+                          <em>{t.trait}</em>
+                        </div>
+                        <small className="jv-tmap-goal">{t.goal}</small>
+                        <div className="jv-tmap-tiers">
+                          {(['low', 'medium', 'high'] as const).map((tier) => {
+                            const info = t.tiers[tier];
+                            return (
+                              <div key={tier} className="jv-tmap-row">
+                                <span className="jv-tmap-tier">{tier}</span>
+                                <code title={info.note}>{info.best || 'No key ready'}</code>
+                                <small>{info.ready_count} ready</small>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {showKeys && (
                   <div className="jv-keys-list">
@@ -2470,6 +2566,9 @@ export function EdithPage() {
                             Save
                           </button>
                         </div>
+                        {p.requires_env && !p.configured && (
+                          <small className="jv-key-err">Also set <code>{p.requires_env}</code> in cloud-keys.env</small>
+                        )}
                         {p.last_error && <small className="jv-key-err">{p.last_error}</small>}
                       </div>
                     ))}
@@ -2852,8 +2951,8 @@ const CSS = `
 .jv-mini-btn:disabled{opacity:.4;cursor:default}
 .jv-brain-box{gap:10px!important;padding:12px!important;border:1px solid var(--line)!important;border-radius:10px;background:rgba(255,255,255,.02)}
 .jv-brain-box legend{padding:0 4px;font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}
-.jv-row-btns{display:flex;gap:8px}
-.jv-row-btns .jv-reset{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;font-size:12px}
+.jv-row-btns{display:flex;flex-wrap:wrap;gap:8px}
+.jv-row-btns .jv-reset{flex:1 1 110px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;font-size:12px}
 .jv-keys-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
 .jv-key-row{display:flex;flex-direction:column;gap:5px;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:12px}
 .jv-key-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
@@ -2869,6 +2968,17 @@ const CSS = `
 .jv-key-in{display:flex;gap:6px}
 .jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:#0a1a22;color:var(--text);font-size:12px}
 .jv-key-err{color:#ff8f8f;font-size:11px;overflow-wrap:anywhere}
+.jv-task-map{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
+.jv-tmap-card{display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--line);border-radius:8px;background:rgba(0,0,0,.18);font-size:11px}
+.jv-tmap-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.jv-tmap-head b{color:var(--text);font-size:12px}
+.jv-tmap-head em{font-style:normal;font-size:9px;padding:1px 5px;border:1px solid var(--acc);border-radius:4px;color:var(--acc);text-transform:uppercase;white-space:nowrap}
+.jv-tmap-goal{color:var(--muted);font-size:10px}
+.jv-tmap-tiers{display:flex;flex-direction:column;gap:3px;margin-top:2px}
+.jv-tmap-row{display:grid;grid-template-columns:52px 1fr auto;align-items:center;gap:6px}
+.jv-tmap-tier{color:var(--acc);font:600 9px/1 "Cascadia Mono",Consolas,monospace;text-transform:uppercase}
+.jv-tmap-row code{font-size:10px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-tmap-row small{color:var(--muted);font-size:10px;white-space:nowrap}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
