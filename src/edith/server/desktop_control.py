@@ -304,34 +304,167 @@ def click_at(x: int, y: int, *, double: bool = False, right: bool = False) -> No
         time.sleep(0.05)
 
 
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", w.WORD),
+        ("wScan", w.WORD),
+        ("dwFlags", w.DWORD),
+        ("time", w.DWORD),
+        ("dwExtraInfo", ctypes.POINTER(w.ULONG)),
+    ]
+
+
+class _U(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", w.DWORD), ("u", _U)]
+
+
+# Modern apps (Windows 11 Notepad, Terminal, WinUI text boxes) handle typed text on
+# their own schedule: flooding them with keys drops some and repeats others
+# ("aaaaaaawareness"). So keys go in at a pace they keep up with, each press and
+# release as one event, and long text is pasted instead.
+TYPE_GAP_S = 0.012
+ENTER_GAP_S = 0.06
+PASTE_OVER = 40  # characters: longer text is pasted, then the user's clipboard put back
+
+
+def _key_char(ch: str) -> None:
+    """One Unicode character: press and release sent together, so nothing comes between."""
+    pair = (_INPUT * 2)(
+        _INPUT(
+            type=1, u=_U(ki=_KEYBDINPUT(0, ord(ch), 0x0004, 0, None))
+        ),  # KEYEVENTF_UNICODE
+        _INPUT(
+            type=1, u=_U(ki=_KEYBDINPUT(0, ord(ch), 0x0004 | 0x0002, 0, None))
+        ),  # + KEYUP
+    )
+    _user32.SendInput(2, pair, ctypes.sizeof(_INPUT))
+
+
+def _stopped(since: float) -> bool:
+    from edith.server import kill_switch
+
+    return kill_switch.fired_since(since)
+
+
 def type_text(text: str) -> None:
-    """Type any Unicode text with real key events (no clipboard involved)."""
+    """Type any Unicode text into the focused window: pasted when long, keyed when short.
 
-    class KEYBDINPUT(ctypes.Structure):
-        _fields_ = [
-            ("wVk", w.WORD),
-            ("wScan", w.WORD),
-            ("dwFlags", w.DWORD),
-            ("time", w.DWORD),
-            ("dwExtraInfo", ctypes.POINTER(w.ULONG)),
-        ]
-
-    class _U(ctypes.Union):
-        _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
-
-    class INPUT(ctypes.Structure):
-        _fields_ = [("type", w.DWORD), ("u", _U)]
-
-    for ch in text:
+    Stop all (or Interrupt) halts it mid-text."""
+    since = time.time()
+    if len(text) > PASTE_OVER and not GLIDE and _paste(text):
+        return
+    for i, ch in enumerate(text):
+        if i % 8 == 0 and _stopped(since):
+            return
         if GLIDE:  # Pilot's chip shows the text as it goes in
             CURSOR.update(state="typing", typed=CURSOR["typed"] + ch)
+        if ch == "\r":
+            continue
         if ch == "\n":
             press("enter")
+            time.sleep(ENTER_GAP_S)
             continue
-        for flags in (0x0004, 0x0004 | 0x0002):  # KEYEVENTF_UNICODE (+ KEYUP)
-            inp = INPUT(type=1, u=_U(ki=KEYBDINPUT(0, ord(ch), flags, 0, None)))
-            _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
-        time.sleep(0.005)
+        _key_char(ch)
+        time.sleep(TYPE_GAP_S)
+
+
+# -- clipboard (only for pasting EDITH's own long text; the user's text is put back) --
+CF_UNICODETEXT = 13
+_TEXT_FORMATS = {1, 7, 13, 16}  # CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE
+
+
+@functools.cache
+def _clip_api() -> None:
+    """64-bit handles: without these types ctypes would cut them to 32 bits."""
+    u, k = _user32, _kernel32
+    u.OpenClipboard.argtypes = [w.HWND]
+    u.EnumClipboardFormats.argtypes, u.EnumClipboardFormats.restype = [w.UINT], w.UINT
+    u.GetClipboardData.argtypes, u.GetClipboardData.restype = [w.UINT], w.HANDLE
+    u.SetClipboardData.argtypes, u.SetClipboardData.restype = (
+        [w.UINT, w.HANDLE],
+        w.HANDLE,
+    )
+    k.GlobalAlloc.argtypes, k.GlobalAlloc.restype = [w.UINT, ctypes.c_size_t], w.HGLOBAL
+    k.GlobalLock.argtypes, k.GlobalLock.restype = [w.HGLOBAL], ctypes.c_void_p
+    k.GlobalUnlock.argtypes = [w.HGLOBAL]
+    k.GlobalFree.argtypes = [w.HGLOBAL]
+
+
+def _clip_open() -> bool:
+    _clip_api()
+    for _ in range(10):  # another app may hold it for a moment
+        if _user32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _clip_read() -> tuple[bool, str | None]:
+    """(safe to borrow, the user's text). Not safe if it holds pictures, files or more."""
+    fmt, other = 0, False
+    while fmt := _user32.EnumClipboardFormats(fmt):
+        if fmt not in _TEXT_FORMATS:
+            other = True
+    if other:
+        return False, None
+    h = _user32.GetClipboardData(CF_UNICODETEXT)
+    if not h:
+        return True, None
+    p = _kernel32.GlobalLock(h)
+    try:
+        return True, ctypes.wstring_at(p) if p else None
+    finally:
+        _kernel32.GlobalUnlock(h)
+
+
+def _clip_write(text: str) -> bool:
+    data = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(data)
+    h = _kernel32.GlobalAlloc(0x0002, size)  # GMEM_MOVEABLE
+    if not h:
+        return False
+    p = _kernel32.GlobalLock(h)
+    ctypes.memmove(p, data, size)
+    _kernel32.GlobalUnlock(h)
+    _user32.EmptyClipboard()
+    if not _user32.SetClipboardData(CF_UNICODETEXT, h):
+        _kernel32.GlobalFree(h)
+        return False
+    return True
+
+
+def _paste(text: str) -> bool:
+    """Paste EDITH's text with Ctrl+V and put the user's clipboard text back.
+
+    False (type it instead) if the clipboard is busy or holds something that can't be
+    put back exactly, like a picture or copied files."""
+    if not _clip_open():
+        return False
+    try:
+        safe, saved = _clip_read()
+        if not safe or not _clip_write(
+            text.replace("\r\n", "\n").replace("\n", "\r\n")
+        ):
+            return False
+    finally:
+        _user32.CloseClipboard()
+    press("ctrl+v")
+    time.sleep(
+        0.25
+    )  # the app reads the clipboard after the keys: wait before restoring
+    if _clip_open():
+        try:
+            if saved is None:
+                _user32.EmptyClipboard()
+            else:
+                _clip_write(saved)
+        finally:
+            _user32.CloseClipboard()
+    return True
 
 
 # -- UI Automation -----------------------------------------------------------------

@@ -82,12 +82,38 @@ class SileroVAD:
                 "EDITH_VAD_MODEL", get_config_dir() / "models" / "silero_vad.onnx"
             )
         )
-        if not path.is_file():
+        if not path.is_file() and not _fetch(path):
             return None
         try:
             return cls(path)
         except Exception:
             return None
+
+
+# The same official copy "Install EDITH Voice" fetches. Without it EDITH falls back to the
+# loudness detector, and every loud noise costs a Whisper run.
+VAD_URL = "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx"
+
+
+def _fetch(path: Path) -> bool:
+    """Download the 2 MB Silero model once. False (energy detector) if offline."""
+    import urllib.request
+
+    tmp = path.with_suffix(".part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(VAD_URL, timeout=15) as r:
+            data = r.read(8 * 1024 * 1024)
+        if (
+            len(data) < 500_000 or data[:1] != b"\x08"
+        ):  # an ONNX model, not an error page
+            return False
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return True
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        return False
 
 
 class EchoGate:

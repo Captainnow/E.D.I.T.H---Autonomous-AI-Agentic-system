@@ -56,3 +56,34 @@ def test_no_detector_or_a_detector_error_never_blocks_a_real_wake():
             raise RuntimeError("onnx hiccup")
 
     assert _ears(Broken([]))._has_voice(_burst(10)) is True
+
+
+class _Resp:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, _n: int) -> bytes:
+        return self.data
+
+
+def test_the_speech_model_is_fetched_once_and_an_error_page_is_refused(
+    tmp_path, monkeypatch
+):
+    import urllib.request
+
+    from edith.live_voice import vad
+
+    target = tmp_path / "models" / "silero_vad.onnx"
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: _Resp(b"<html>rate limited</html>")
+    )
+    assert vad._fetch(target) is False and not target.exists()
+    model = b"\x08" + b"\x00" * 600_000  # starts like an ONNX file
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Resp(model))
+    assert vad._fetch(target) is True and target.read_bytes() == model
