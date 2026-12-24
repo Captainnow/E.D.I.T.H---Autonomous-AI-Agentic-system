@@ -577,7 +577,7 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
                 "The graphical frontend did not start on the requested port."
             )
         owner.refresh()
-        url = f"http://127.0.0.1:{frontend_port}"
+        url = f"http://127.0.0.1:{frontend_port}/edith"
         console.print(f"[green]EDITH graphical mode is ready:[/green] {url}")
         if not no_browser:
             webbrowser.open(url)

@@ -348,6 +348,7 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
             "nvidia/nemotron-3-ultra-550b-a55b:free",
             "nvidia/nemotron-3.5-lightning:free",
             "nvidia/nemotron-3.5-super-vl:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             "cohere/north-mini-code:free",
             "z-ai/glm-5.3:free",
             "prime-intellect/intellect-4:free",
@@ -510,6 +511,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
     ("pc", "low"): [
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
         ("openrouter", "openrouter/free"),
         ("gemini", "gemini-3.5-flash-lite"),
         ("groq", "llama-3.3-70b-versatile"),
@@ -520,6 +523,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
     ("pc", "medium"): [
         ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
         ("gemini", "gemini-3.5-flash-lite"),
         ("openrouter", "openrouter/free"),
         ("openrouter", "z-ai/glm-5.3:free"),
@@ -530,6 +535,8 @@ _TASK_MODEL_PREFS: dict[tuple[str, str], list[tuple[str, str]]] = {
     ("pc", "high"): [
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("openrouter", "nvidia/nemotron-3.5-super-vl:free"),
+        ("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
         ("gemini", "gemini-3.5-flash"),
         ("openrouter", "openrouter/free"),
         ("openrouter", "z-ai/glm-5.3:free"),

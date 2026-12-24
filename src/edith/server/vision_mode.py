@@ -10,10 +10,12 @@ coaching (live makeup or exercise feedback) needs it.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
 import time
+from collections.abc import Iterator
 
 import httpx
 
@@ -37,13 +39,68 @@ CLOUD = [
         "OPENROUTER_API_KEY",
         "nvidia/nemotron-3.5-super-vl:free",
     ),
+    (
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEY",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    ),
+    (
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEY",
+        "google/gemma-4-31b-it:free",
+    ),
     # 3.9 s when NVIDIA's vision stalled (2026-12-16); rate limits fail fast.
     (
         "https://openrouter.ai/api/v1",
         "OPENROUTER_API_KEY",
         "google/gemma-4-26b-a4b-it:free",
     ),
+    (
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEY",
+        "openrouter/free",
+    ),
 ]
+
+
+def _headers(base: str, key: str) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {key}"}
+    if "openrouter.ai" in base:
+        headers["HTTP-Referer"] = "https://github.com/edith-ai/edith"
+        headers["X-Title"] = "E.D.I.T.H"
+    return headers
+
+
+def _payload(
+    base: str,
+    model: str,
+    text: str,
+    images_b64: list[str],
+    *,
+    max_tokens: int = 400,
+    stream: bool = False,
+) -> dict:
+    content: list[dict] = [{"type": "text", "text": text}]
+    for b64 in images_b64:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+            }
+        )
+    body: dict = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if stream:
+        body["stream"] = True
+    # Direct NVIDIA NIM supports reasoning_effort="none" (1-2 s vs ~8 s).
+    # Omit on OpenRouter so models like Gemma 4 and openrouter/free never 400.
+    if "integrate.api.nvidia.com" in base:
+        body["reasoning_effort"] = "none"
+    return body
+
 
 PROMPT = (
     "You are the eyes of a voice assistant, looking through the user's webcam. "
@@ -90,26 +147,8 @@ def look(
         try:
             r = httpx.post(
                 f"{base}/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": model,
-                    "max_tokens": 400,
-                    "reasoning_effort": "none",  # 1-2 s instead of 8 s of thinking
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": text},
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/jpeg;base64,{b64}"
-                                    },
-                                },
-                            ],
-                        }
-                    ],
-                },
+                headers=_headers(base, key),
+                json=_payload(base, model, text, [b64]),
                 timeout=15,  # a slow provider hands over to the next quickly
             )
             r.raise_for_status()
@@ -136,6 +175,60 @@ def look(
     )
     r.raise_for_status()
     return (r.json().get("message", {}).get("content") or "").strip()
+
+
+def look_frames_stream(
+    images: list[str],
+    question: str,
+    prompt: str = "",
+    prefer: str = "nemotron-3.5-super-vl",
+    max_tokens: int = 400,
+) -> Iterator[str]:
+    """Stream text tokens from a vision model given one or more ordered JPEG frames."""
+    from edith.server.cloud_router import _load_keys
+
+    frames = [jpeg_b64(img) for img in images if img]
+    if not frames:
+        return
+    text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
+    keys = _load_keys()
+    ordered = sorted(CLOUD, key=lambda c: prefer not in c[2])
+    for base, key_name, model in ordered:
+        key = keys.get(key_name) or os.environ.get(key_name)
+        if not key or time.time() - _DOWN.get(model, 0) < DOWN_FOR:
+            continue
+        emitted = False
+        try:
+            with httpx.stream(
+                "POST",
+                f"{base}/chat/completions",
+                headers=_headers(base, key),
+                json=_payload(
+                    base, model, text, frames, max_tokens=max_tokens, stream=True
+                ),
+                timeout=20,
+            ) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    chunk = json.loads(raw)
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get(
+                        "content"
+                    ) or ""
+                    if delta:
+                        emitted = True
+                        yield delta
+            if emitted:
+                return
+        except Exception as exc:
+            if emitted:
+                return
+            _DOWN[model] = time.time()
+            logger.warning("Vision stream %s failed: %s", model, type(exc).__name__)
 
 
 # PC commands are about the screen, not the camera: skip the look and its seconds.

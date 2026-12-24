@@ -17,6 +17,7 @@ import ctypes
 import ctypes.wintypes as w
 import functools
 import math
+import os
 import re
 import time
 from typing import Any, NamedTuple
@@ -868,9 +869,25 @@ def _locate(win: Any, target: str) -> tuple[Any, list[Any]]:
         img, origin = screen_sight.grab(box)
     finally:
         CURSOR["hidden"] = False
-    return screen_sight.locate(
+    hit, others = screen_sight.locate(
         img, origin, target, marks, where=f" of the window “{win.Name}”"
     )
+    if (
+        hit is None
+        and not others
+        and os.environ.get("EDITH_LIVE_SCREEN_STREAM", "1") != "0"
+    ):
+        # Single static frame missed: spin up a brief change-gated stream in case
+        # the window is still animating, loading, or moved.
+        hit, others = screen_sight.locate_tracked(
+            win.NativeWindowHandle,
+            target,
+            marks,
+            where=f" of the window “{win.Name}”",
+            max_duration_s=1.0,
+            skip_single_frame_locate=True,
+        )
+    return hit, others
 
 
 def _point(win: Any, app: str, args: dict[str, Any]) -> Any:

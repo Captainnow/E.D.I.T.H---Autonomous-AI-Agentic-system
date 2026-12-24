@@ -534,8 +534,8 @@ def parse_box(text: str) -> tuple[float, float, float, float] | None:
 
 
 def _providers() -> list[tuple[str, str, str, str]]:
-    """(name, chat URL, key, model) for vision, best first: the user's Gemini key, then
-    NVIDIA's free vision models. EDITH_SCREEN_MODEL picks the Gemini model."""
+    """(name, chat URL, key, model) for vision, best first: Gemini, NVIDIA NIM,
+    then OpenRouter's free vision & omni models. EDITH_SCREEN_MODEL picks Gemini."""
     from edith.server.cloud_router import _load_keys
 
     keys = _load_keys()
@@ -564,42 +564,93 @@ def _providers() -> list[tuple[str, str, str, str]]:
                     model,
                 )
             )
+    if key := (os.environ.get("OPENROUTER_API_KEY") or keys.get("OPENROUTER_API_KEY")):
+        for model in (
+            "nvidia/nemotron-3.5-super-vl:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "google/gemma-4-31b-it:free",
+            "openrouter/free",
+        ):
+            out.append(
+                (
+                    "openrouter",
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    key,
+                    model,
+                )
+            )
     return out
+
+
+def _provider_headers(name: str, key: str) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {key}"}
+    if name == "openrouter":
+        headers["HTTP-Referer"] = "https://github.com/edith-ai/edith"
+        headers["X-Title"] = "E.D.I.T.H"
+    return headers
+
+
+def _selected_providers(only: str = "") -> list[tuple[str, str, str, str]]:
+    all_p = _providers()
+    if not only:
+        return all_p
+    matched = [p for p in all_p if p[0] == only]
+    # Keep Gemini strict when configured; if the user only has OpenRouter/NVIDIA,
+    # fall back cleanly so control pointing still works instead of returning "".
+    return matched if matched else all_p
 
 
 _DOWN: dict[str, float] = {}  # model -> when it last failed (skipped for a while)
 
 
-def ask_vision(b64: str, prompt: str, max_tokens: int = 300, only: str = "") -> str:
-    """One picture + one question to the first vision model that answers."""
+def _vision_body(
+    name: str,
+    model: str,
+    frames_b64: list[str],
+    prompt: str,
+    max_tokens: int,
+    stream: bool = False,
+) -> dict[str, Any]:
+    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    total = len(frames_b64)
+    for idx, b64 in enumerate(frames_b64, 1):
+        if total > 1:
+            label = "Current frame:" if idx == total else f"Frame {idx} (earlier):"
+            content.append({"type": "text", "text": label})
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+            }
+        )
+    body: dict[str, Any] = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if stream:
+        body["stream"] = True
+    if name == "nvidia":
+        body["reasoning_effort"] = "none"
+    return body
+
+
+def ask_vision_frames(
+    frames_b64: list[str], prompt: str, max_tokens: int = 300, only: str = ""
+) -> str:
+    """One or more ordered frames + one question to the first vision model that answers."""
     import httpx
 
-    for name, url, key, model in _providers():
-        if only and name != only:
-            continue
+    frames = [f for f in frames_b64 if f]
+    if not frames:
+        return ""
+    for name, url, key, model in _selected_providers(only):
         if time.time() - _DOWN.get(model, 0) < 120:
             continue
-        body: dict[str, Any] = {
-            "model": model,
-            "max_tokens": max_tokens,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-                        },
-                    ],
-                }
-            ],
-        }
-        if name == "nvidia":
-            body["reasoning_effort"] = "none"
+        body = _vision_body(name, model, frames, prompt, max_tokens, stream=False)
         try:
             r = httpx.post(
-                url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=25
+                url, headers=_provider_headers(name, key), json=body, timeout=25
             )
             r.raise_for_status()
             out = (r.json()["choices"][0]["message"].get("content") or "").strip()
@@ -609,6 +660,58 @@ def ask_vision(b64: str, prompt: str, max_tokens: int = 300, only: str = "") -> 
             _DOWN[model] = time.time()
             logger.warning("Screen vision %s failed: %s", model, type(exc).__name__)
     return ""
+
+
+def ask_vision_frames_stream(
+    frames_b64: list[str], prompt: str, max_tokens: int = 400, only: str = ""
+):
+    """Stream text tokens for one or more ordered frames via SSE."""
+    import httpx
+
+    frames = [f for f in frames_b64 if f]
+    if not frames:
+        return
+    for name, url, key, model in _selected_providers(only):
+        if time.time() - _DOWN.get(model, 0) < 120:
+            continue
+        body = _vision_body(name, model, frames, prompt, max_tokens, stream=True)
+        emitted = False
+        try:
+            with httpx.stream(
+                "POST",
+                url,
+                headers=_provider_headers(name, key),
+                json=body,
+                timeout=25,
+            ) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    chunk = json.loads(raw)
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get(
+                        "content"
+                    ) or ""
+                    if delta:
+                        emitted = True
+                        yield delta
+            if emitted:
+                return
+        except Exception as exc:
+            if emitted:
+                return
+            _DOWN[model] = time.time()
+            logger.warning(
+                "Screen vision stream %s failed: %s", model, type(exc).__name__
+            )
+
+
+def ask_vision(b64: str, prompt: str, max_tokens: int = 300, only: str = "") -> str:
+    """One picture + one question to the first vision model that answers."""
+    return ask_vision_frames([b64], prompt, max_tokens=max_tokens, only=only)
 
 
 _BOX_PROMPT = (
@@ -812,6 +915,28 @@ _DESCRIBE = (
     "visible, exactly: read any text that matters word for word, name apps, pages, buttons and "
     "numbers precisely, and say clearly if something isn't visible. Plain text, under 90 words."
 )
+
+
+def locate_tracked(
+    hwnd: int | None,
+    target: str,
+    marks: list[Any] | None = None,
+    where: str = "",
+    *,
+    max_duration_s: float = 1.8,
+    skip_single_frame_locate: bool = False,
+) -> tuple[Hit | None, list[Hit]]:
+    """Run an on-demand change-gated live screen burst to track and locate *target*."""
+    from edith.live.screen_stream import ScreenStream
+
+    with ScreenStream(hwnd=hwnd) as stream:
+        return stream.locate_control(
+            target,
+            marks=marks,
+            where=where,
+            max_duration_s=max_duration_s,
+            skip_single_frame_locate=skip_single_frame_locate,
+        )
 
 
 def describe(question: str, box: tuple[int, int, int, int] | None = None) -> str:
