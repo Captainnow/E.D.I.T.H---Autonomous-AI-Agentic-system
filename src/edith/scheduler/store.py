@@ -92,3 +92,13 @@ __all__ = ["SchedulerStore"]
 
 
 __all__ = ["SchedulerStore"]
+
+
+# No Rust extension (not built here, or broken by a Python update): the original
+# pure-Python implementation takes over, so EDITH keeps working. See edith/_py.
+from edith._rust_bridge import RUST_AVAILABLE as _RUST_OK  # noqa: E402
+
+if not _RUST_OK:
+    from edith._py import fallback as _fallback  # noqa: E402
+
+    _fallback(globals(), "scheduler/store.py")

@@ -152,3 +152,13 @@ class SessionStore:
         """Return all EditOutcomes for a session, ordered by insertion id."""
         rows = json.loads(self._rust.list_outcomes(session_id))
         return [_row_to_outcome(r) for r in rows]
+
+
+# No Rust extension (not built here, or broken by a Python update): the original
+# pure-Python implementation takes over, so EDITH keeps working. See edith/_py.
+from edith._rust_bridge import RUST_AVAILABLE as _RUST_OK  # noqa: E402
+
+if not _RUST_OK:
+    from edith._py import fallback as _fallback  # noqa: E402
+
+    _fallback(globals(), "learning/spec_search/storage/session_store.py")
