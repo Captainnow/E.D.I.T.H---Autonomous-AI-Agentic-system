@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import email
 import imaplib
+import itertools
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ import smtplib
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from email.header import decode_header, make_header
@@ -129,6 +131,69 @@ def _plain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+class Stopped(Exception):
+    """Stop all (or Interrupt) was pressed while a model call was in flight."""
+
+
+def _abortable(
+    fn: Callable[[], Any], seq: int, cleanup: Callable[[Any], Any] | None = None
+) -> Any:
+    """Run a blocking call on a helper thread and stop waiting the moment Stop all fires.
+
+    httpx can't cancel a request that is still waiting for the provider's first byte
+    (a thinking model sends nothing for seconds), so the reply gives up on it at once;
+    the helper then closes the connection (``cleanup``) as soon as it has one."""
+    from edith.server import kill_switch
+
+    lock = threading.Lock()
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def work() -> None:
+        try:
+            value = fn()
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller
+            box["err"] = exc
+            done.set()
+            return
+        with lock:
+            if box.get("gone"):
+                if cleanup:
+                    with contextlib.suppress(Exception):
+                        cleanup(value)
+                return
+            box["value"] = value
+        done.set()
+
+    threading.Thread(target=work, daemon=True, name="edith-model-call").start()
+    while not done.wait(0.05):
+        if kill_switch.is_aborted(seq):
+            with lock:
+                box["gone"] = True
+                late = box.pop("value", _UNSET)
+            if late is not _UNSET and cleanup:
+                with contextlib.suppress(Exception):
+                    cleanup(late)
+            raise Stopped
+    if "err" in box:
+        raise box["err"]
+    return box["value"]
+
+
+_UNSET = object()
+
+
+@contextlib.contextmanager
+def _open_stream(url: str, body: dict[str, Any], headers: dict[str, str], seq: int):
+    """``_HTTP.stream``, except that Stop all also ends the wait for the first byte."""
+    cm = _HTTP.stream("POST", url, json=body, headers=headers)
+    r = _abortable(cm.__enter__, seq, cleanup=lambda _r: cm.__exit__(None, None, None))
+    try:
+        yield r
+    finally:
+        cm.__exit__(None, None, None)
+
+
 @contextlib.contextmanager
 def _stream(
     url: str,
@@ -147,10 +212,11 @@ def _stream(
     from edith.server import kill_switch
 
     attempts = (0, 1) if allow_retry else (0,)
+    seq = cancel_seq if cancel_seq is not None else kill_switch.epoch()
     for attempt in attempts:
-        if cancel_seq is not None and kill_switch.is_aborted(cancel_seq):
-            return
-        with _HTTP.stream("POST", url, json=body, headers=headers) as r:
+        if kill_switch.is_aborted(seq):
+            raise Stopped
+        with _open_stream(url, body, headers, seq) as r:
             close_fn = getattr(r, "close", None)
             handle = (
                 kill_switch.register_abort(cancel_conv, close_fn)
@@ -179,13 +245,8 @@ def _stream(
                             from edith.server import self_report
 
                             self_report.note("retries")
-                            seq = (
-                                cancel_seq
-                                if cancel_seq is not None
-                                else kill_switch.epoch()
-                            )
                             if kill_switch.wait_since(seq, wait):
-                                return
+                                raise Stopped
                             continue
                 yield r
                 return
@@ -1160,7 +1221,11 @@ def _note_brain_ok(
 
 
 def _note_brain_err(provider: str, model: str, exc: Exception | str) -> None:
+    from edith.server import kill_switch
+
     now = time.time()
+    if isinstance(exc, Stopped) or kill_switch.fired_since(now - 3):
+        return  # the user pressed Stop: the provider did nothing wrong
     cd = _cooldown_seconds(exc)
     err_text = str(exc)[:240]
     mprev = _MODEL_HEALTH.get((provider, model)) or {}
@@ -2437,7 +2502,16 @@ def _race_chat(
             name=f"edith-race-{i}",
             daemon=True,
         ).start()
-    done_event.wait(timeout=timeout_s + stagger_s * n + 1.0)
+    from edith.server import kill_switch
+
+    seq = kill_switch.epoch()
+    deadline = time.time() + timeout_s + stagger_s * n + 1.0
+    while not done_event.wait(0.05):
+        if kill_switch.is_aborted(seq):
+            winner_event.set()  # the racers see this and drop their answers
+            raise Stopped
+        if time.time() > deadline:
+            break
     return result_box["msg"], result_box["last_exc"]
 
 
@@ -2477,7 +2551,27 @@ def _chat(
     tools: bool,
     task_profile: TaskProfile | None = None,
 ) -> dict[str, Any]:
-    """One non-streamed completion: hedges/races best task-matched providers, then local."""
+    """One non-streamed completion: hedges/races best task-matched providers, then local.
+
+    Stop all ends it at once, even before the provider's first byte: the answer is
+    empty and nothing falls back to another model."""
+    from edith.server import kill_switch
+
+    seq = kill_switch.epoch()
+    try:
+        return _chat_once(messages, tools, task_profile, seq)
+    except Stopped:
+        return {"role": "assistant", "content": "", "tool_calls": None}
+
+
+def _chat_once(
+    messages: list[dict[str, Any]],
+    tools: bool,
+    task_profile: TaskProfile | None,
+    seq: int,
+) -> dict[str, Any]:
+    from edith.server import kill_switch
+
     profile = task_profile or classify_task(_last_user_text(messages))
     prefs = _load_brain_prefs()
     candidates = _candidate_providers(task_profile=profile)
@@ -2510,6 +2604,8 @@ def _chat(
             self_report.note("fallbacks")
 
     for idx, (prov, model_name) in enumerate(seq_candidates):
+        if kill_switch.is_aborted(seq):
+            raise Stopped
         url, req_headers, model, body = _prepare_chat_req(
             prov,
             model_name,
@@ -2522,15 +2618,22 @@ def _chat(
         try:
             t = time.time()
             timeout_s = 25 if idx < len(seq_candidates) - 1 else 60
-            r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
+
+            def post() -> Any:
+                return _HTTP.post(
+                    url, json=body, headers=req_headers, timeout=timeout_s
+                )
+
+            r = _abortable(post, seq)
             if (
                 r.status_code in _RETRY_STATUS
                 and req_headers
                 and idx == len(seq_candidates) - 1
                 and (wait := _retry_wait(r)) is not None
             ):
-                time.sleep(wait)
-                r = _HTTP.post(url, json=body, headers=req_headers, timeout=timeout_s)
+                if kill_switch.wait_since(seq, wait):
+                    raise Stopped
+                r = _abortable(post, seq)
             r.raise_for_status()
             data = r.json()
             ms = int((time.time() - t) * 1000)
@@ -2539,7 +2642,11 @@ def _chat(
             if prov:
                 _note_brain_ok(prov, used_model, ms, profile=profile)
             return data["choices"][0]["message"]
+        except Stopped:
+            raise
         except Exception as exc:
+            if kill_switch.is_aborted(seq):
+                raise Stopped from exc
             last_exc = exc
             if prov:
                 _note_brain_err(prov, model, exc)
@@ -2557,6 +2664,8 @@ def _chat(
         last_exc,
         LOCAL_MODEL,
     )
+    if kill_switch.is_aborted(seq):
+        raise Stopped
     try:
         return _local(messages)
     except Exception:
@@ -2898,6 +3007,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
                 "tool_calls": [calls[k] for k in sorted(calls)] or None,
             }
         except Exception as exc:
+            if isinstance(exc, Stopped) or kill_switch.is_aborted(cancel_seq):
+                return {"role": "assistant", "content": content, "tool_calls": None}
             if content or calls:
                 raise
             last_exc = exc
@@ -2918,6 +3029,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
 
                 self_report.note("fallbacks")
                 continue
+    if kill_switch.is_aborted(cancel_seq):
+        return {"role": "assistant", "content": "", "tool_calls": None}
     logger.warning(
         "Cloud brain stream failed (%s); using local %s without tools",
         last_exc,
@@ -4248,9 +4361,12 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     )
     from edith.server import kill_switch
 
-    for _ in range(
-        12
-    ):  # bounded tool rounds (the model often does one click per round)
+    # No step budget: she keeps going until the task is done, you press Stop all /
+    # Interrupt, or she is going round in circles (the same actions three rounds running).
+    # EDITH_MAX_STEPS=<n> sets a cap if you ever want one.
+    cap = int(os.environ.get("EDITH_MAX_STEPS", "0") or 0)
+    last_round, repeats = "", 0
+    for _ in range(cap) if cap > 0 else itertools.count():
         if why := kill_switch.killed(conv):
             yield (" " if shown else "") + why
             return
@@ -4444,13 +4560,45 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
+        # The same actions with the same results, five rounds running: nothing is
+        # changing, so this is a loop, not progress (pressing Next five times changes
+        # what the window shows, so it never looks like this).
+        this_round = json.dumps(
+            [
+                [
+                    c.get("function", {}).get("name"),
+                    c.get("function", {}).get("arguments"),
+                ]
+                for c in calls
+            ]
+            + [m.get("content") for m in convo[-len(calls) :]]
+        )
+        repeats = repeats + 1 if this_round == last_round else 0
+        last_round = this_round
+        if repeats >= 4:
+            break
+    # Stuck (or past EDITH_MAX_STEPS): say plainly what blocked her, never "out of steps".
+    if why := kill_switch.killed(conv):
+        yield (" " if shown else "") + why
+        return
+    convo.append(
+        {
+            "role": "user",
+            "content": "You are repeating the same actions and nothing is changing. Stop "
+            "using tools. In one or two short sentences, tell the user what you tried and "
+            "what is blocking you, and what they could do.",
+        }
+    )
     msg = _chat(convo, tools=False, task_profile=last_profile)
-    # Out of rounds: never show raw "<tool_call>" text to the user.
+    if why := kill_switch.killed(conv):
+        yield (" " if shown else "") + why
+        return
+    # never show raw "<tool_call>" text to the user
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
     ).strip()
     yield (" " if shown else "") + (
-        text or "I ran out of steps before finishing that. Ask me to continue."
+        text or "I kept repeating the same step and nothing changed, so I stopped."
     )
 
 

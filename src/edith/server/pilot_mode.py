@@ -13,6 +13,7 @@ Idea credit: Freefall (MIT, github.com/walidboulanouar/freefall).
 from __future__ import annotations
 
 import ctypes
+import itertools
 import json
 import logging
 import os
@@ -33,7 +34,10 @@ STATE: dict[str, Any] = {
     "since": 0.0,
     "took": 0.0,
 }
-ROUNDS = 8  # screens looked at per request
+# No step budget: Pilot looks and acts until the task is done, you stop it, or the
+# same screen and the same action come round three times.
+# EDITH_PILOT_MAX_STEPS=<n> sets a cap.
+ROUNDS = int(os.environ.get("EDITH_PILOT_MAX_STEPS", "0") or 0)
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
@@ -404,10 +408,22 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 yield finish(result, "done")
                 return
             opened = _opened_name(first[1]) if ok else ""
-        for _ in range(ROUNDS):
+        seen_before, repeats = "", 0
+        for _ in range(ROUNDS) if ROUNDS > 0 else itertools.count():
             _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
+            # Same screen after the same action, three times running: a loop.
+            now_seen = screen + "\n" + (done_lines[-1] if done_lines else "")
+            repeats = repeats + 1 if now_seen == seen_before else 0
+            seen_before = now_seen
+            if repeats >= 2:
+                last = done_lines[-1].split(" -> ", 1)[0] if done_lines else "that"
+                yield finish(
+                    f"I kept trying {last} and the screen didn't change, so I stopped.",
+                    "stopped",
+                )
+                return
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
@@ -481,9 +497,15 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 )
                 return
         yield finish(
-            "I stopped after several steps; tell me if there's more to do.", "done"
+            f"I stopped after {ROUNDS} steps (your EDITH_PILOT_MAX_STEPS). "
+            "Tell me if there's more to do.",
+            "done",
         )
     except Exception as exc:
+        # Stop all cut the model off: that's a stop, not a fault.
+        if stop.why:
+            yield finish(stop.why, "stopped")
+            return
         logger.warning("Pilot run failed: %s", exc)
         _cursor(state="error")
         yield finish(
