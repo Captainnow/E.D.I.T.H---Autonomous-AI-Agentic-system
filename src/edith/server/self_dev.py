@@ -65,12 +65,12 @@ _SKIP_CLARIFY = re.compile(
 
 
 def enabled() -> bool:
-    """Self-dev is ON by default (set EDITH_SELF_DEV=0 to turn it off)."""
-    return os.environ.get("EDITH_SELF_DEV", "1").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
+    """Self-dev is opt-in: off unless EDITH_SELF_DEV=1 (in cloud-keys.env or the environment)."""
+    return os.environ.get("EDITH_SELF_DEV", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
     )
 
 
@@ -145,7 +145,8 @@ SKILLS = Path.home() / ".claude" / "skills"  # the user's ponytail / Karpathy sk
 
 def _rules(*skills: str) -> str:
     """AGENTS.md plus the named skills, when this machine has them."""
-    parts = [(REPO / "AGENTS.md").read_text(encoding="utf-8")]
+    rules = REPO / "AGENTS.md"
+    parts = [rules.read_text(encoding="utf-8") if rules.exists() else ""]
     for name in skills:
         f = SKILLS / name / "SKILL.md"
         if f.exists():

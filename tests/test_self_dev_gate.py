@@ -1,8 +1,25 @@
+import pytest
+
 from edith.server import edith_brain, self_dev
 
 
-def test_self_coding_is_on_by_default_and_can_be_opted_out(monkeypatch):
+@pytest.fixture(autouse=True)
+def _self_dev_on(monkeypatch):
+    # Self-dev is opt-in; these tests exercise it switched on.
+    monkeypatch.setenv("EDITH_SELF_DEV", "1")
+
+
+def test_self_coding_is_off_by_default(monkeypatch):
     monkeypatch.delenv("EDITH_SELF_DEV", raising=False)
+    assert self_dev.enabled() is False
+    off = edith_brain._run_tool_raw(
+        "t", "self_dev", {"action": "start", "request": "x"}
+    )
+    assert "switched off" in off and "EDITH_SELF_DEV=1" in off
+
+
+def test_self_coding_runs_when_opted_in_and_can_be_switched_off(monkeypatch):
+    monkeypatch.setenv("EDITH_SELF_DEV", "1")
     assert self_dev.enabled() is True
     # Vague request asks clarifying requirements instead of returning "switched off".
     self_dev._job.clear()
