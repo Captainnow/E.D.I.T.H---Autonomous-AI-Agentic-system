@@ -63,6 +63,16 @@ class SileroVAD:
             self.prob = float(out.reshape(-1)[0])
         return self.prob
 
+    def speech_ms(self, pcm16: np.ndarray, threshold: float = 0.5) -> int:
+        """Milliseconds of speech in a whole clip. Resets the detector before and after."""
+        self.reset()
+        windows = 0
+        for i in range(0, len(pcm16) - self.WINDOW + 1, self.WINDOW):
+            if self.feed(pcm16[i : i + self.WINDOW]) >= threshold:
+                windows += 1
+        self.reset()
+        return windows * self.WINDOW * 1000 // SR
+
     @classmethod
     def load(cls) -> "SileroVAD | None":
         from edith.core.paths import get_config_dir

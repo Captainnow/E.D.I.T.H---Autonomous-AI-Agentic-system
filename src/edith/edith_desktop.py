@@ -199,13 +199,26 @@ def _uses_local_omniroute() -> bool:
     return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
 
 
+SERVICES_LOG_MAX = 5 * 1024 * 1024
+
+
+def _rotated(path: Path, limit: int = SERVICES_LOG_MAX) -> Path:
+    """Past ``limit`` bytes, keep the old log as ``<name>.1`` (one copy) and start afresh."""
+    try:
+        if path.stat().st_size > limit:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass  # missing, or still open in a running server: rotate on a later start
+    return path
+
+
 def ensure_services() -> bool:
     """Start OmniRoute and the EDITH server (hidden) unless already running.
 
     Returns whether the server answers, so start-up never claims to be online
     when the brain is down."""
     global API, HUD, HUD_PORT
-    out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
+    out = open(_rotated(HOME_DIR / "desktop-services.log"), "ab")  # noqa: SIM115 -- lives as long as the children
     if _uses_local_omniroute() and not _port_open(20128):
         omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
         log.info("Starting OmniRoute")
@@ -735,6 +748,23 @@ class Ears:
         )
         return wake, stt
 
+    # Less speech than this in a loud burst is noise, not "Edith" (about a syllable).
+    BURST_SPEECH_MS = 120
+
+    def _has_voice(self, frames: list) -> bool:
+        """Is there a voice in this burst? Asked before Whisper, which costs far more."""
+        vad = getattr(self, "burst_vad", None)
+        if vad is None:
+            return True  # no speech detector on this PC: let Whisper decide
+        try:
+            ms = vad.speech_ms(np.concatenate(frames))
+        except Exception:  # noqa: BLE001 - a detector hiccup must never cost a real "Edith"
+            return True
+        if ms < self.BURST_SPEECH_MS:
+            log.debug("Burst skipped: %d ms of voice", ms)
+            return False
+        return True
+
     @staticmethod
     def burst_text(wake, audio: np.ndarray) -> str:
         segs, _ = wake.transcribe(
@@ -756,6 +786,8 @@ class Ears:
         from edith.live_voice.vad import EchoGate, SileroVAD
 
         self.vad = SileroVAD.load()
+        # A second detector for wake bursts, so checking one never disturbs barge-in.
+        self.burst_vad = SileroVAD.load()
         self.echo = EchoGate()
         log.info("Ears ready (speech detector: %s)", "Silero" if self.vad else "energy")
         voice_id.ensure_model()  # first start: fetch it now, for the voice setup
@@ -916,6 +948,8 @@ class Ears:
                 )
                 frames = [*pre, *frames]
                 pre.clear()
+                if not self._has_voice(frames):
+                    continue  # a door, a cough, the fan: no voice, so Whisper never runs
                 heard = self.burst_text(wake, audio)
                 if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
                     mouth.stop()

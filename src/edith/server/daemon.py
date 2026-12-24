@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 from typing import Any
@@ -31,10 +32,35 @@ class DaemonServer(uvicorn.Server):
             raise
 
 
+# Status routes the HUD and the desktop app poll every few seconds. A successful poll
+# is not news: logging each one grew desktop-services.log by megabytes a day.
+POLLED = (
+    "/health",
+    "/v1/edith/presence",
+    "/v1/edith/events",
+    "/v1/edith/stats",
+    "/v1/edith/bugbounty",
+    "/v1/savings",
+)
+
+
+class QuietPolls(logging.Filter):
+    """Drop access-log lines for successful polls; errors on them are still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or len(args) < 5:
+            return True
+        path, status = str(args[2]).split("?", 1)[0], args[4]
+        return not (path in POLLED and isinstance(status, int) and status < 400)
+
+
 def run_server(app: Any, *, host: str, port: int, log_level: str = "info") -> None:
-    server = DaemonServer(
-        uvicorn.Config(app, host=host, port=port, log_level=log_level)
-    )
+    config = uvicorn.Config(app, host=host, port=port, log_level=log_level)
+    logging.getLogger("uvicorn.access").addFilter(
+        QuietPolls()
+    )  # after Config sets up logging
+    server = DaemonServer(config)
     try:
         server.run()
     finally:
