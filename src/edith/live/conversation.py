@@ -28,11 +28,15 @@ GOING_QUIET = "Going quiet, sir. Say Hey Edith when you need me."
 
 
 def is_sleep(text: str) -> bool:
-    return bool(SLEEP.match(text or ""))
+    from edith.server import kill_switch
+
+    return kill_switch.is_sleep(text)
 
 
 def is_stop(text: str) -> bool:
-    return bool(STOP.match(text or ""))
+    from edith.server import kill_switch
+
+    return kill_switch.is_stop(text)
 
 
 def interrupts(*, named: bool, awake: bool, voice_interrupt: bool, words: str) -> bool:

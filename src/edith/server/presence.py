@@ -104,6 +104,24 @@ _ENERGY_IMPULSE = {
     "conversational": "Keep the dialogue alive and natural — react like a real co-pilot with personality, not a command terminal.",
     "tactical": "Stay razor-sharp and action-first — execute cleanly, then land a brief, living E.D.I.T.H. beat (and flag anything risky or ambiguous before blindly committing).",
 }
+PROACTIVE_GAP_S = 15 * 60  # never two proactive check-ins closer than this
+CODE_CHECKIN_S = 12 * 60  # after coding uninterrupted, offer to help or ask goals
+PENDING_REMIND_S = 3 * 60  # remind about a waiting self-dev plan/requirements
+_CODING_APPS = {
+    "VS Code",
+    "Code",
+    "Cursor",
+    "Windsurf",
+    "PyCharm",
+    "IntelliJ",
+    "WebStorm",
+    "Neovim",
+    "Windows Terminal",
+    "PowerShell",
+    "Terminal",
+    "CMD",
+    "Zed",
+}
 _FLAVOR_LINES: dict[str, tuple[str, ...]] = {
     "clear_chat": (
         "Slate wiped. {count}Archived and out of your way — what's our next move?",
@@ -113,6 +131,13 @@ _FLAVOR_LINES: dict[str, tuple[str, ...]] = {
     "brain_auto": (
         "Back on automatic — racing across {n} configured provider(s): {names}. Fastest clean link gets the mic.",
         "Auto-routing engaged across {n} provider(s): {names}. I'll pick the sharpest brain for each call.",
+    ),
+    "wake": (
+        "Yes, sir?",
+        "Yes, sir — what are we building?",
+        "Listening, sir. What's the play?",
+        "Right here, sir. Go ahead.",
+        "Online and sharp — what do you need?",
     ),
 }
 
@@ -185,6 +210,9 @@ class Presence:
         )
         self.switches: deque[float] = deque(maxlen=200)
         self.last_nudge = self.last_break_nudge = 0.0
+        self.last_proactive = 0.0
+        self._last_selfdev_reminded: tuple[str, str] = ("", "")
+        self._checked_in_app = ""
         self._greet, self._gap = False, 0.0
         self.last_energy = "conversational"
         self.session_turns = 0
@@ -414,6 +442,67 @@ class Presence:
                 self._save()
             return msg
 
+    def proactive_nudge(
+        self,
+        *,
+        self_dev_state: str = "",
+        self_dev_id: str = "",
+        self_dev_at: float = 0.0,
+        now: float | None = None,
+    ) -> str | None:
+        """Dynamic spoken initiative: ask requirements or check in without waiting for a command."""
+        with self.lock:
+            now = self.clock() if now is None else now
+            if not self.last_active or now - self.last_active > 90:
+                return None  # nobody at the desk
+            # 1) Follow up on a waiting self-dev decision (requirements / approval / apply).
+            if self_dev_state in ("clarifying", "awaiting_go", "done") and self_dev_at:
+                token = (self_dev_id, self_dev_state)
+                if (
+                    token != self._last_selfdev_reminded
+                    and now - self_dev_at >= PENDING_REMIND_S
+                    and now - self.last_user >= TALKING_S
+                ):
+                    self._last_selfdev_reminded = token
+                    self.last_proactive = now
+                    if self_dev_state == "clarifying":
+                        return (
+                            "Quick check-in, sir — I'm still holding your self-dev idea until "
+                            "you tell me which area and outcome you want. Or say 'just plan it'."
+                        )
+                    if self_dev_state == "awaiting_go":
+                        return (
+                            "Your self-dev plan is ready whenever you are, sir. "
+                            "Say 'go' to build it, give me a note to tweak it, or 'stop' to drop it."
+                        )
+                    return (
+                        "That self-dev branch passed its checks and is waiting to merge, sir. "
+                        "Want me to apply it now?"
+                    )
+            # 2) Respect quiet hours & cooldowns for open-ended check-ins.
+            if datetime.fromtimestamp(now).hour in LATE_HOURS:
+                return None
+            if (
+                now - self.last_proactive < PROACTIVE_GAP_S
+                or now - self.last_nudge < NUDGE_GAP_S
+                or now - self.last_user < TALKING_S
+            ):
+                return None
+            # 3) Focused coding stretch: check in dynamically and ask what requirements matter.
+            if (
+                self.app in _CODING_APPS
+                and self.streak(now) >= CODE_CHECKIN_S
+                and self._checked_in_app != self.app
+            ):
+                self._checked_in_app = self.app
+                self.last_proactive = now
+                return (
+                    f"You've been deep in {self.app}, sir. "
+                    "Anything you want me to research, prototype, or upgrade in myself? "
+                    "Give me the requirements and I'll draft the plan."
+                )
+            return None
+
 
 # -- the server's single instance ----------------------------------------------------
 _STATE: Presence | None = None
@@ -422,6 +511,21 @@ _STARTED = False
 
 def enabled() -> bool:
     return os.environ.get("EDITH_PRESENCE", "1") != "0"
+
+
+def proactive_enabled() -> bool:
+    """Dynamic spoken initiative is ON by default (EDITH_PROACTIVE=0 turns it off)."""
+    return os.environ.get("EDITH_PROACTIVE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def set_proactive(on: bool) -> bool:
+    os.environ["EDITH_PROACTIVE"] = "1" if on else "0"
+    return proactive_enabled()
 
 
 def get() -> Presence:
@@ -479,10 +583,31 @@ def _loop(
     while True:
         try:
             p.observe(sample())
-            if os.environ.get("EDITH_CARE", "1") != "0" and not busy():
-                if msg := p.nudge(focus_active=focus_active()):
-                    log.info("presence nudge: %s", msg)
-                    say(msg)
+            if not busy():
+                if os.environ.get("EDITH_CARE", "1") != "0":
+                    if msg := p.nudge(focus_active=focus_active()):
+                        log.info("presence nudge: %s", msg)
+                        say(msg)
+                        time.sleep(TICK_S)
+                        continue
+                if proactive_enabled():
+                    sd_state = sd_id = ""
+                    sd_at = 0.0
+                    try:
+                        from edith.server import self_dev
+
+                        sd_state = str(self_dev._job.get("state") or "")
+                        sd_id = str(self_dev._job.get("id") or "")
+                        sd_at = float(self_dev._job.get("at") or 0.0)
+                    except Exception:
+                        pass
+                    if pmsg := p.proactive_nudge(
+                        self_dev_state=sd_state,
+                        self_dev_id=sd_id,
+                        self_dev_at=sd_at,
+                    ):
+                        log.info("proactive check-in: %s", pmsg)
+                        say(pmsg)
         except Exception:
             log.debug("presence tick failed", exc_info=True)
         time.sleep(TICK_S)

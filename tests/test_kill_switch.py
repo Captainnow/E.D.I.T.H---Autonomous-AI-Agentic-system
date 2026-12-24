@@ -389,3 +389,37 @@ def test_events_say_when_edith_waits_for_a_yes_or_send(client):
     assert feed()["confirm_wait"] is True
     edith_brain._DRAFTS.clear()
     assert feed()["confirm_wait"] is False
+
+
+def test_rust_abort_hooks_and_wait_for_change(monkeypatch):
+    import threading
+
+    monkeypatch.setattr("edith.server.self_dev.stop", lambda: "Nothing is running.")
+    aborted = []
+    h = kill_switch.register_abort("c", lambda: aborted.append(1))
+    try:
+        seq = kill_switch.epoch()
+        t = threading.Thread(
+            target=lambda: (time.sleep(0.02), kill_switch.fire("test")), daemon=True
+        )
+        t.start()
+        res = kill_switch.wait_for_change(seq, timeout_ms=3000)
+        t.join(timeout=2)
+        assert res["changed"] is True
+        assert res["kind"] == "kill"
+        assert res["seq"] > seq
+        assert aborted == [1]
+    finally:
+        kill_switch.unregister_abort(h)
+
+
+def test_control_wait_endpoint_reports_rust_state(client):
+    seq = kill_switch.epoch()
+    kill_switch.interrupt("hud")
+    d = client.get(
+        "/v1/edith/control/wait", params={"seq": seq, "timeout_ms": 500}
+    ).json()
+    assert d["changed"] is True
+    assert d["kind"] == "interrupt"
+    assert d["seq"] > seq
+    assert "rust" in d

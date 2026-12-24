@@ -198,3 +198,42 @@ def test_edith_marvel_persona_and_dynamic_temperature(monkeypatch):
         )
         == 0.45
     )
+
+
+def test_proactive_nudge_checks_in_during_coding_and_on_pending_self_dev(p, clock):
+    # Pending self-dev clarifying state reminds user after PENDING_REMIND_S.
+    work(p, clock, "VS Code", 5 * 60)
+    assert p.proactive_nudge(
+        self_dev_state="clarifying",
+        self_dev_id="job-1",
+        self_dev_at=clock.t - pr.PENDING_REMIND_S - 5,
+    )
+    msg2 = p.proactive_nudge(
+        self_dev_state="clarifying",
+        self_dev_id="job-2",
+        self_dev_at=clock.t - pr.PENDING_REMIND_S - 5,
+    )
+    assert msg2 and "area and outcome" in msg2.lower()
+    # Same job+state isn't nagged twice.
+    assert (
+        p.proactive_nudge(
+            self_dev_state="clarifying",
+            self_dev_id="job-2",
+            self_dev_at=clock.t - pr.PENDING_REMIND_S - 5,
+        )
+        is None
+    )
+    # Coding check-in fires after CODE_CHECKIN_S in a coding app (respecting cooldown).
+    clock.advance(pr.PROACTIVE_GAP_S + 60)
+    work(p, clock, "VS Code", pr.CODE_CHECKIN_S)
+    msg = p.proactive_nudge()
+    assert msg and "VS Code" in msg and "requirements" in msg.lower()
+    # Won't repeat for the same app right away.
+    assert p.proactive_nudge() is None
+
+
+def test_proactive_toggle(monkeypatch):
+    monkeypatch.delenv("EDITH_PROACTIVE", raising=False)
+    assert pr.proactive_enabled() is True
+    assert pr.set_proactive(False) is False
+    assert pr.set_proactive(True) is True

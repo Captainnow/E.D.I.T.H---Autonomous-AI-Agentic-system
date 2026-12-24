@@ -13,6 +13,7 @@ pub mod a2a;
 pub mod agents;
 pub mod core;
 pub mod engine;
+pub mod kill_switch;
 pub mod learning;
 pub mod mcp;
 pub mod recipes;
@@ -76,6 +77,7 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<core::PyRoutingContext>()?;
     m.add_class::<core::PyAgentContext>()?;
     m.add_class::<core::PyAgentResult>()?;
+    m.add_class::<kill_switch::PyKillSwitchCore>()?;
 
     // --- Engines ---
     m.add_class::<engine::PyEngine>()?;
@@ -195,6 +197,10 @@ fn openjarvis_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_sensitive_file, m)?)?;
     m.add_function(wrap_pyfunction!(register_builtin_models, m)?)?;
     m.add_function(wrap_pyfunction!(classify_query, m)?)?;
+    m.add_function(wrap_pyfunction!(kill_switch::is_kill_phrase, m)?)?;
+    m.add_function(wrap_pyfunction!(kill_switch::is_stop_phrase, m)?)?;
+    m.add_function(wrap_pyfunction!(kill_switch::is_sleep_phrase, m)?)?;
+    m.add_function(wrap_pyfunction!(kill_switch::classify_voice_control, m)?)?;
     m.add_function(wrap_pyfunction!(skills::load_skill, m)?)?;
     m.add_function(wrap_pyfunction!(recipes::load_recipe, m)?)?;
     m.add_function(wrap_pyfunction!(templates::load_template, m)?)?;

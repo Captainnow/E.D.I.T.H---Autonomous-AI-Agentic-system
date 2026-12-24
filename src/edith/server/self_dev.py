@@ -42,6 +42,58 @@ PROTECTED = re.compile(
 )
 # Only the user's own words can approve: a model or a web page can't say "go" for them.
 _GO = re.compile(r"\b(go|go ahead|yes|approve[d]?|proceed|do it|start coding)\b", re.I)
+# Requests that clearly name a target surface or concrete behavior skip extra clarifying.
+_SURFACE_RE = re.compile(
+    r"\b(hud|desktop|tray|voice|mic|microphone|speaker|tts|stt|server|api|route|"
+    r"button|panel|orb|overlay|pilot|whatsapp|gmail|calendar|browser|rust|kill\s*switch|"
+    r"interrupt|reminder|memory|settings|shortcut|hotkey|theme|dark\s*mode|light\s*mode|"
+    r"clock|battery|timer|status|notification|popup|tab|window|sidebar|chat|page|"
+    r"file|module|test|endpoint|prompt|persona|presence|self[- ]?dev)\b",
+    re.I,
+)
+_VAGUE_RE = re.compile(
+    r"^\W*(?:can you\s+|please\s+|i want(?: you)? to\s+)?"
+    r"(?:improve|upgrade|enhance|fix|update|optimize|change|make|add|build|create|"
+    r"refactor|tweak|modify|redesign)"
+    r"\s+(?:yourself|edith|something|a feature|it|this|things|everything|the app)?\W*$",
+    re.I,
+)
+_SKIP_CLARIFY = re.compile(
+    r"\b(just plan|skip questions|you decide|your call|dealer'?s choice|go ahead and plan|surprise me)\b",
+    re.I,
+)
+
+
+def enabled() -> bool:
+    """Self-dev is ON by default (set EDITH_SELF_DEV=0 to turn it off)."""
+    return os.environ.get("EDITH_SELF_DEV", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def missing_requirements(request: str) -> list[str]:
+    """Return 1-2 short clarifying questions when a self-dev request is underspecified."""
+    raw = (request or "").strip()
+    if not raw or _SKIP_CLARIFY.search(raw):
+        return []
+    words = raw.split()
+    has_surface = bool(_SURFACE_RE.search(raw))
+    questions: list[str] = []
+    if _VAGUE_RE.match(raw) or len(words) <= 4:
+        if not has_surface:
+            questions.append(
+                "Which area should I change — the HUD, desktop app, voice, server, or Rust core?"
+            )
+        questions.append("What exact behavior or outcome do you want when it's done?")
+    elif len(words) <= 7 and not has_surface:
+        questions.append(
+            "Should that live in the HUD, the desktop app, voice, or the backend server?"
+        )
+    return questions[:2]
+
 
 TOOLS = [
     {
@@ -67,6 +119,7 @@ TOOLS = [
                         "type": "string",
                         "enum": [
                             "start",
+                            "clarify",
                             "go",
                             "status",
                             "stop",
@@ -116,7 +169,7 @@ def _load() -> None:
         saved = json.loads(_SAVED.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    if saved.get("state") in ("awaiting_go", "done", "failed", "applied"):
+    if saved.get("state") in ("clarifying", "awaiting_go", "done", "failed", "applied"):
         _job.update(saved, dir=Path(saved["dir"]))  # mid-run jobs died with the restart
 
 
@@ -328,9 +381,13 @@ def _run(step) -> None:
             _say(f"Self-dev stopped: {exc}")
 
 
-def start(request: str) -> str:
+def start(request: str, *, skip_clarify: bool = False) -> str:
     with _lock:
-        if _job.get("state") in (
+        state = _job.get("state")
+        if state == "clarifying" and not skip_clarify:
+            # Answering the clarifying questions directly via start() moves to planning.
+            return clarify(request)
+        if state in (
             "planning",
             "awaiting_go",
             "coding",
@@ -338,10 +395,29 @@ def start(request: str) -> str:
             "checking",
         ):
             return "I'm already working on one change. Ask for its status, or stop it."
+        questions = [] if skip_clarify else missing_requirements(request)
         jid = time.strftime("%Y%m%d-%H%M%S")
         slug = re.sub(r"[^a-z0-9]+", "-", request.lower())[:30].strip("-") or "change"
         wt = HOME / "jobs" / jid
         branch = f"edith-self/{slug}-{jid}"
+        if questions:
+            _job.clear()
+            _job.update(
+                id=jid,
+                request=request,
+                dir=wt,
+                branch=branch,
+                state="clarifying",
+                questions=questions,
+                at=time.time(),
+            )
+            _save()
+            prompt = (
+                "Before I plan that, quick requirement check: "
+                + " ".join(questions)
+                + " Or say 'just plan it' to let me propose the default."
+            )
+            return prompt
         wt.parent.mkdir(parents=True, exist_ok=True)
         _git("worktree", "add", "-q", "-b", branch, str(wt), "HEAD")
         _job.clear()
@@ -355,6 +431,30 @@ def start(request: str) -> str:
         )
     threading.Thread(target=_run, args=(_plan,), daemon=True, name="self-dev").start()
     return "Planning that change now; I'll read you the plan in a minute or two."
+
+
+def clarify(answer: str) -> str:
+    """Fold the user's requirement answers into a clarifying job and start planning."""
+    with _lock:
+        if _job.get("state") != "clarifying":
+            return "I'm not waiting for requirements right now."
+        extra = (answer or "").strip()
+        if extra and not _SKIP_CLARIFY.search(extra):
+            _job["request"] = f"{_job['request']} Requirements: {extra[:500]}"
+        wt = Path(_job["dir"])
+        branch = _job["branch"]
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        _git("worktree", "add", "-q", "-b", branch, str(wt), "HEAD")
+        _job.pop("questions", None)
+        _job["state"] = "planning"
+        _job["at"] = time.time()
+        _save()
+    threading.Thread(target=_run, args=(_plan,), daemon=True, name="self-dev").start()
+    return "Got it — planning that change now with your requirements. I'll read you the plan shortly."
+
+
+def clarifying() -> bool:
+    return _job.get("state") == "clarifying"
 
 
 def go(said: str) -> str:
@@ -406,12 +506,20 @@ def apply(said: str) -> str:
 
 
 def stop() -> str:
-    if not _job or _job.get("state") in ("done", "failed", "stopped"):
+    stopped_any: list[str] = []
+    if _job and _job.get("state") not in ("done", "failed", "stopped"):
+        _job["state"] = "stopped"
+        if p := _job.pop("proc", None):
+            _kill(p)
+        stopped_any.append(f"The work so far stays on branch {_job['branch']}.")
+    if _test.get("state") == "running":
+        _test["state"] = "stopped"
+        if tp := _test.pop("proc", None):
+            _kill(tp)
+        stopped_any.append("Self test stopped.")
+    if not stopped_any:
         return "Nothing is running."
-    _job["state"] = "stopped"
-    if p := _job.get("proc"):
-        _kill(p)
-    return f"Stopped. The work so far stays on branch {_job['branch']}."
+    return "Stopped. " + " ".join(stopped_any)
 
 
 REPORT = HOME / "last-self-test.txt"
@@ -450,6 +558,7 @@ def selftest() -> str:
                 encoding="utf-8",
                 errors="replace",
             )
+            _test["proc"] = proc
             for line in proc.stdout or []:
                 lines.append(line.rstrip())
                 item = line.strip()
@@ -642,14 +751,28 @@ def board() -> dict[str, Any]:
 
 
 def status() -> dict[str, Any]:
-    keys = ("id", "request", "state", "branch", "plan", "review", "checks", "error")
-    return {k: _job[k] for k in keys if k in _job}
+    keys = (
+        "id",
+        "request",
+        "state",
+        "branch",
+        "plan",
+        "review",
+        "checks",
+        "questions",
+        "error",
+    )
+    out = {k: _job[k] for k in keys if k in _job}
+    out["enabled"] = enabled()
+    return out
 
 
 def run(name: str, args: dict[str, Any], said: str) -> str:
     action = args.get("action")
     if action == "start":
         return start(str(args.get("request") or said)[:500])
+    if action == "clarify":
+        return clarify(str(args.get("request") or said)[:500])
     if action == "go":
         return go(said)
     if action == "apply":

@@ -1308,6 +1308,55 @@ export function EdithPage() {
     return () => clearInterval(id);
   }, [announce, say]);
 
+  // Instant control channel: long-poll the server's Rust condvar so kill/interrupt
+  // fired from the desktop app, hotkey, voice, or signal file stops the HUD in <5 ms
+  // instead of waiting up to 4 s for the next /v1/edith/events poll.
+  useEffect(() => {
+    let alive = true;
+    let seenSeq = 0;
+    let ctrl: AbortController | null = null;
+    const loop = async () => {
+      while (alive) {
+        ctrl = new AbortController();
+        try {
+          const r = await fetch(`${hub()}/v1/edith/control/wait?seq=${seenSeq}&timeout_ms=25000`, {
+            headers: authHeaders(),
+            signal: ctrl.signal,
+          });
+          if (!r.ok) {
+            await new Promise((res) => setTimeout(res, 1000));
+            continue;
+          }
+          const d = await r.json();
+          const seq = Number(d?.seq ?? 0);
+          if (d?.changed && seq > seenSeq) {
+            seenSeq = seq;
+            if (d.kind === 'kill') {
+              killSeen.current = Math.max(killSeen.current, Number(d.kill_at ?? 0));
+              interruptRef.current();
+              cueRef.current('stop');
+              setTaskOn(false);
+              setPilot('');
+            } else if (d.kind === 'interrupt') {
+              interruptSeen.current = Math.max(interruptSeen.current, Number(d.interrupt_at ?? 0));
+              interruptRef.current();
+            }
+          } else if (seq > seenSeq) {
+            seenSeq = seq;
+          }
+        } catch {
+          if (!alive) break;
+          await new Promise((res) => setTimeout(res, 1000));
+        }
+      }
+    };
+    void loop();
+    return () => {
+      alive = false;
+      ctrl?.abort();
+    };
+  }, []);
+
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
   const handleHeard = useCallback(
     async (raw: string) => {

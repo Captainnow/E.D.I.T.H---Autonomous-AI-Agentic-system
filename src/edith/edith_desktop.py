@@ -113,6 +113,8 @@ def load_env() -> None:
         "EDITH_NUM_CTX": "8192",
         "EDITH_NUM_GPU": "999",
         "UV_NO_SYNC": "1",
+        "EDITH_SELF_DEV": "1",
+        "EDITH_PROACTIVE": "1",
     }.items():
         os.environ.setdefault(k, v)
     # Never route local loopback (127.0.0.1 / localhost) through an HTTP proxy.
@@ -479,9 +481,16 @@ class Mouth:
             self.q.put((self.gen, text))
 
     def stop(self) -> None:
-        """Hard flush: the voice stops within one 20 ms block; queued sentences are dropped."""
+        """Hard flush: the voice stops within one 20 ms block; queued sentences are drained."""
         self.gen += 1
         self.player.stop()
+        # Drain stale queued items immediately so no ghost sentences linger after stop/kill.
+        for dq in (self.q, self.ready):
+            while True:
+                try:
+                    dq.get_nowait()
+                except queue.Empty:
+                    break
         if self._sapi is not None:
             try:
                 self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
@@ -1066,12 +1075,11 @@ class Ears:
             return
         from edith.server import kill_switch
 
-        if kill_switch.is_kill(
-            text
-        ):  # "stop everything": right here, not via the brain
+        vc = kill_switch.classify_voice(text)
+        if vc == "kill":  # "stop everything": right here, not via the brain
             self.app._kill()
             return
-        if conversation.is_sleep(
+        if vc == "sleep" or conversation.is_sleep(
             text
         ):  # "go to sleep", "that's all": the conversation ends
             self.app.mouth.stop()
@@ -1079,7 +1087,7 @@ class Ears:
             self.app.turn.standby()
             self.app.mouth.say(conversation.GOING_QUIET)
             return
-        if _STOP.match(text) or conversation.is_stop(text):
+        if vc == "stop" or _STOP.match(text) or conversation.is_stop(text):
             # "stop" / "wait": she stops talking and stops the task, and keeps listening.
             self.app.interrupt(say=False)
             return
@@ -1100,10 +1108,12 @@ class Ears:
             self.app.arm_after_speech = True
 
     def _arm(self) -> None:
-        """A bare "Edith": she answers, and your next words (within 8 s of her answer
-        ending) need no name. The window starts when "Yes, sir?" has been said: started
-        before, a slow voice ate most of it while she wasn't listening."""
-        self.app.mouth.say("Yes, sir?")
+        """A bare "Edith": she answers dynamically, and your next words (within 8 s of her
+        answer ending) need no name."""
+        from edith.server import presence
+
+        line = presence.flavor("wake") or "Yes, sir?"
+        self.app.mouth.say(line)
         self.app.armed_until = time.time() + ARMED_S
         self.app.arm_after_speech = True
         self.app.conversing = True
@@ -1543,8 +1553,42 @@ class EdithApp:
                 "Stopping. If anything keeps going, press Escape twice, then restart me."
             )
 
+    def _control_watch(self) -> None:
+        """Long-poll the Rust condvar endpoint so kill/interrupt reacts in milliseconds."""
+        seen_seq = 0
+        while not self.done:
+            try:
+                r = httpx.get(
+                    f"{API}/v1/edith/control/wait",
+                    params={"seq": seen_seq, "timeout_ms": 25000},
+                    timeout=30,
+                )
+                if not r.is_success:
+                    time.sleep(0.5)
+                    continue
+                d = r.json()
+                seq = int(d.get("seq") or 0)
+                if d.get("changed") and seq > seen_seq:
+                    seen_seq = seq
+                    kind = d.get("kind")
+                    if kind == "kill":
+                        self.kill_seen = max(
+                            self.kill_seen, float(d.get("kill_at") or 0)
+                        )
+                        self._silence()
+                    elif kind == "interrupt":
+                        self.interrupt_seen = max(
+                            self.interrupt_seen, float(d.get("interrupt_at") or 0)
+                        )
+                        self.mouth.stop()
+                        self.brain.interrupt()
+                elif seq > seen_seq:
+                    seen_seq = seq
+            except Exception:
+                time.sleep(0.5)
+
     def _hotkey(self) -> None:
-        """Ctrl+Alt+K anywhere: the kill switch (polled: no global hook to get stuck)."""
+        """Ctrl+Alt+K / Ctrl+Alt+I anywhere: polled every 15 ms (no global hook to get stuck)."""
         u = ctypes.windll.user32
         was = was_tap = False
         while not self.done:
@@ -1558,7 +1602,7 @@ class EdithApp:
                 log.info("Interrupt: Ctrl+Alt+I")
                 self.interrupt()
             was_tap = tap
-            time.sleep(0.04)
+            time.sleep(0.015)
 
     @staticmethod
     def _voice_interrupt() -> bool:
@@ -1673,6 +1717,9 @@ class EdithApp:
         self.set_state("idle" if up else "error")
         threading.Thread(target=self._events, daemon=True, name="edith-events").start()
         threading.Thread(
+            target=self._control_watch, daemon=True, name="edith-control-watch"
+        ).start()
+        threading.Thread(
             target=self._hotkey, daemon=True, name="edith-kill-hotkey"
         ).start()
         threading.Thread(target=self.ears.run, daemon=True, name="edith-ears").start()
@@ -1683,7 +1730,9 @@ class EdithApp:
             name="edith-server-keeper",
         ).start()
         if up:
-            self.mouth.say("EDITH online.")
+            self.mouth.say(
+                "EDITH online. Self-dev mode is armed — what are we building, sir?"
+            )
         else:  # the server keeper below keeps trying and logs why
             self.mouth.say(
                 "My brain is not connected yet. I'm still trying to start it."
