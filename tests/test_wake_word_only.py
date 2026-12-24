@@ -81,9 +81,15 @@ def test_wake_word_heard_in_the_burst_runs(monkeypatch):
 
 
 def test_bare_edith_arms_exactly_one_command(monkeypatch):
+    from edith.server import presence
+
     ears, app, asked, said, stt = make_ears(monkeypatch, "Edith.")
     ears._hear(Stream(), stt, frames(), 300.0, wake_word=True)
-    assert said == ["Yes, sir?"] and app.armed_until > time.time()
+    assert (
+        len(said) == 1
+        and said[0] in presence._FLAVOR_LINES["wake"]
+        and app.armed_until > time.time()
+    )
     ears2, _, _, _, stt2 = make_ears(monkeypatch, "open notepad")
     ears2.app, ears2.wake = app, STT("")
     ears2._hear(Stream(), stt2, frames(), 300.0, wake_word=False, armed=True)

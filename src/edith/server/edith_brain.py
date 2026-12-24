@@ -151,7 +151,12 @@ def _stream(
         if cancel_seq is not None and kill_switch.is_aborted(cancel_seq):
             return
         with _HTTP.stream("POST", url, json=body, headers=headers) as r:
-            handle = kill_switch.register_abort(cancel_conv, r.close)
+            close_fn = getattr(r, "close", None)
+            handle = (
+                kill_switch.register_abort(cancel_conv, close_fn)
+                if callable(close_fn)
+                else 0
+            )
             try:
                 if (
                     r.status_code >= 400
@@ -185,7 +190,8 @@ def _stream(
                 yield r
                 return
             finally:
-                kill_switch.unregister_abort(handle)
+                if handle:
+                    kill_switch.unregister_abort(handle)
 
 
 _NO_BRAIN = (

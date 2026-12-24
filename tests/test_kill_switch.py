@@ -17,6 +17,9 @@ from edith.server import kill_switch, pilot_mode, task_runner
 def _clean(monkeypatch, tmp_path):
     monkeypatch.setenv("EDITH_HOME", str(tmp_path / "home"))
     monkeypatch.setitem(kill_switch.STATE, "at", 0.0)
+    monkeypatch.setitem(kill_switch.STATE, "int", 0.0)
+    kill_switch._CORE.reset()
+    kill_switch._SEEN["mtime"] = 0.0
     monkeypatch.setattr(
         task_runner, "STATE", {"running": False, "conv": "", "since": 0.0, "stop": ""}
     )
@@ -192,12 +195,17 @@ def test_skill_replay_stops_on_the_kill_switch(monkeypatch):
 
 
 def test_hey_edith_wakes_her_and_the_window_starts_after_her_answer(monkeypatch):
+    from edith.server import presence
     from tests.test_wake_word_only import Stream, frames, make_ears
 
     ears, app, asked, said, stt = make_ears(monkeypatch, "Hey Edith.")
     ears._hear(Stream(), stt, frames(), 300.0, wake_word=True)
-    assert said == ["Yes, sir?"] and asked == []  # woken, nothing sent to the brain
-    assert app.arm_after_speech is True  # the 8 s are counted once "Yes, sir?" is said
+    assert (
+        len(said) == 1 and said[0] in presence._FLAVOR_LINES["wake"] and asked == []
+    )  # woken, nothing sent to the brain
+    assert (
+        app.arm_after_speech is True
+    )  # the 8 s are counted once she finishes speaking
 
 
 @pytest.mark.parametrize(
