@@ -5028,6 +5028,39 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
             }
         except (OSError, IndexError, ValueError, subprocess.SubprocessError):
             pass
+    out.update(_disk_net_power(psutil, now))
+    return out
+
+
+_NET_LAST: dict[str, float] = {}
+
+
+def _disk_net_power(psutil: Any, now: float) -> dict[str, Any]:
+    """The system drive, network speed since the last call, and the battery (if any)."""
+    out: dict[str, Any] = {}
+    try:
+        du = psutil.disk_usage(
+            os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/"
+        )
+        out["disk"] = {"used": round(du.used / 2**30), "total": round(du.total / 2**30)}
+    except OSError:
+        pass
+    try:
+        io = psutil.net_io_counters()
+        if _NET_LAST and (dt := now - _NET_LAST["t"]) > 0:
+            out["net"] = {  # kilobytes per second
+                "down": round(max(0, io.bytes_recv - _NET_LAST["rx"]) / dt / 1024, 1),
+                "up": round(max(0, io.bytes_sent - _NET_LAST["tx"]) / dt / 1024, 1),
+            }
+        _NET_LAST.update(t=now, rx=io.bytes_recv, tx=io.bytes_sent)
+    except (OSError, AttributeError):
+        pass
+    try:
+        bat = psutil.sensors_battery()
+    except (OSError, AttributeError, NotImplementedError):
+        bat = None
+    if bat is not None:
+        out["power"] = {"pct": round(bat.percent), "plugged": bool(bat.power_plugged)}
     return out
 
 
