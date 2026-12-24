@@ -1,21 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, RefreshCw, Send, Settings2, Square, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, CircleDashed, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, RefreshCw, Send, Settings2, Square, Trash2, TriangleAlert, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, clearHistory, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainRaceMode, type BrainStatus } from '../lib/brain';
-import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
-import { NeuralOrb } from '../lib/neuralOrb';
 import { Earcons, cueForDesktop, modeForDesktop, type Cue, type Mode } from '../lib/earcons';
-import { LensOrb, type LensPhase } from '../lib/lensOrb';
+import { StarkCore } from '../lib/starkCore';
 import { EdithTour, VOICE } from '../components/EdithTour';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
-import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
+import { resolveOrbState, splitStatusFrames, type Effort, type OrbEvent } from '../lib/orbStates';
 
 /**
  * EDITH voice mode — a holographic HUD around a reactive core.
@@ -32,6 +29,7 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'edith' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
+  stark: { label: 'Stark gold', c: '#e8b45a' },
   optic: { label: 'Optic cyan', c: '#5ee7ff' },
   edith: { label: 'Red', c: '#ff2a1f' },
   neon: { label: 'Neon blue', c: '#2f9bff' },
@@ -76,7 +74,7 @@ type Settings = {
 };
 
 const DEFAULTS: Settings = {
-  accent: 'optic',
+  accent: 'stark',
   ears: 'browser',
   lang: 'en-IN',
   engine: 'edith',
@@ -149,7 +147,9 @@ function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('edith.settings') || '{}');
     // Move older saved settings onto EDITH's voice, Optic colour and lens core once.
-    if (saved.edith !== 3) Object.assign(saved, { edith: 3, engine: 'edith', accent: 'optic', orb: 'lens' });
+    if (saved.edith !== 3 && saved.edith !== 4) Object.assign(saved, { engine: 'edith', orb: 'lens' });
+    // Stark Lens redesign: gold once, then the user's own choice sticks.
+    if (saved.edith !== 4) Object.assign(saved, { edith: 4, accent: 'stark' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (!['lens', 'neural', 'classic'].includes(saved.orb)) delete saved.orb;
     if (!(saved.accent in ACCENTS)) delete saved.accent;
@@ -283,7 +283,6 @@ type LearnAction = 'map' | 'name' | 'task' | 'endtask' | 'start' | 'pause' | 'pl
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function EdithPage() {
-  const navigate = useNavigate();
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -503,6 +502,13 @@ export function EdithPage() {
   // What the orb reacts to beyond the phase: effort and tools from the brain's
   // status frames, and one-off beats (performance.now() times).
   const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity });
+  // A task or Pilot is running: the core stays locked on between tool calls.
+  const actingRef = useRef(false);
+  actingRef.current = taskOn || !!pilot;
+  // The live mission: what you asked this turn and each tool step as it starts and ends.
+  type Step = { id: number; name: string; state: 'run' | 'done' | 'fail' };
+  const [mission, setMission] = useState<{ ask: string; at: number; steps: Step[]; done: boolean } | null>(null);
+  const stepIdRef = useRef(0);
   // Interface sounds, in the voice of the current look (orb or humanoid).
   const earRef = useRef(new Earcons());
   const cueRef = useRef<(c: Cue) => void>(() => undefined);
@@ -1029,6 +1035,7 @@ export function EdithPage() {
       cueRef.current('process'); // the command was taken: she's on it
       let acted = false; // did this reply act on the PC (a task)?
       say({ role: 'user', text });
+      setMission({ ask: text, at: Date.now(), steps: [], done: false });
       if (LEARN_VOICE.test(text)) setTour(VOICE);
 
       if (NEW_CHAT.test(text)) {
@@ -1154,6 +1161,17 @@ export function EdithPage() {
               if (ev.phase === 'start') {
                 acted = true;
                 cueRef.current('tick');
+                const id = ++stepIdRef.current;
+                setMission((m) => (m ? { ...m, steps: [...m.steps, { id, name: ev.name, state: 'run' as const }].slice(-12) } : m));
+              } else {
+                setMission((m) => {
+                  if (!m) return m;
+                  const i = m.steps.findIndex((x) => x.state === 'run' && x.name === ev.name);
+                  if (i < 0) return m;
+                  const steps = m.steps.slice();
+                  steps[i] = { ...steps[i], state: 'done' as const };
+                  return { ...m, steps };
+                });
               }
               // EDITH is about to drive the PC: shrink the camera to a floating window.
               if (ev.phase === 'start' && visionRef.current && /^(browser_|desktop_|open_app|open_website)/.test(ev.name))
@@ -1165,7 +1183,10 @@ export function EdithPage() {
               localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
               setLog((l) => l.slice(-1));
             }
-            else if (ev.type === 'error') orbBeat('errorAt');
+            else if (ev.type === 'error') {
+              orbBeat('errorAt');
+              setMission((m) => (m ? { ...m, steps: m.steps.map((x) => (x.state === 'run' ? { ...x, state: 'fail' as const } : x)) } : m));
+            }
           };
           for (;;) {
             const { done, value } = await reader.read();
@@ -1206,6 +1227,7 @@ export function EdithPage() {
 
       if (runId !== runIdRef.current) return;
       if (full) orbBeat('doneAt');
+      setMission((m) => (m ? { ...m, done: true, steps: m.steps.map((x) => (x.state === 'run' ? { ...x, state: 'done' as const } : x)) } : m));
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
       historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full) });
@@ -1260,7 +1282,8 @@ export function EdithPage() {
       fetch(`${hub()}/v1/edith/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (d?.look === 'humanoid' || d?.look === 'orb') setLookState(d.look);
+          // One core now (Stark Lens): a saved humanoid look is switched back off.
+          if (d?.look === 'humanoid') setLook('orb');
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           if (d?.learn) setLearn(d.learn); // also started or stopped by voice, or from the dock
           const wasOn = taskSeen.current;
@@ -1577,15 +1600,12 @@ export function EdithPage() {
       } else if (e.key === 'Escape') {
         if (showSettings) setShowSettings(false);
         else if (actions) setActions(null);
-        else {
-          shutdown();
-          navigate('/');
-        }
+        else shutdown();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, navigate, onCore, showSettings, shutdown]);
+  }, [actions, onCore, showSettings, shutdown]);
 
   useEffect(() => () => shutdown(), [shutdown]);
   // The setup's sentences start with "EDITH": don't answer them.
@@ -1616,17 +1636,10 @@ export function EdithPage() {
   useEffect(() => {
     const canvas = canvasRef.current!;
     // The v3 neural orb needs WebGL2; without it (or if chosen in Settings) the classic web is drawn.
-    const orb = settingsRef.current.orb === 'neural' ? NeuralOrb.create(canvas) : null;
-    const lens = !orb && settingsRef.current.orb === 'lens' ? new LensOrb() : null;
-    const g = orb ? null : canvas.getContext('2d');
+    // One core: the Stark Lens reticle (2D canvas, no WebGL needed).
+    const core = new StarkCore();
+    const g = canvas.getContext('2d');
     const buf = new Float32Array(1024);
-    const mesh = orb || lens ? null : makeMesh();
-    const orbParams = new OrbParams();
-    const orbDemo = new URLSearchParams(window.location.search).has('orbdemo'); // tour of every state
-    let orbState: OrbState = 'idle';
-    let orbSince = 0;
-    let lastT = 0;
-    let lastPhase = '';
     let raf = 0;
     let auraAt = 0; // last time the aura was given the live level
 
@@ -1684,48 +1697,16 @@ export function EdithPage() {
         canvas.width = canvas.height = Math.round(size * dpr);
       }
 
-      if (orb && !orb.contextLost && lookRef.current !== 'humanoid') {
-        const o = orbRef.current;
-        const tour = orbDemo ? demoFrame(t / 1000) : null;
-        const state = tour?.state ?? resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t });
-        if (state !== orbState) {
-          orbState = state;
-          orbSince = t;
-        }
-        const dt = lastT ? (t - lastT) / 1000 : 0;
-        lastT = t;
-        orb.render({
-          t: t / 1000,
-          dt,
-          params: orbParams.step(state, dt),
-          stateAge: (t - orbSince) / 1000,
-          amp: tour ? tour.amp : p === 'speaking' ? lvl : 0,
-          listen: tour ? tour.listen : p === 'listening' ? lvl : 0,
-          sinceWake: tour ? tour.sinceWake : (t - o.wakeAt) / 1000,
-          sinceDone: tour ? tour.sinceDone : (t - o.doneAt) / 1000,
-          accent: ACCENTS[settingsRef.current.accent].c,
-        });
-        return;
-      }
-      if (lens && g) {
-        g.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (lookRef.current !== 'humanoid') lens.draw(g, size, t, p as LensPhase, lvl, ACCENTS[settingsRef.current.accent].c);
-        return;
-      }
-      if (!g || !mesh) return;
+      if (!g) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, size, size);
-      const c = size / 2;
-      const col = ACCENTS[settingsRef.current.accent].c;
-
-      // EDITH's mind: synapses fire on each change of state, with the voice, and nonstop while thinking
-      if (p !== lastPhase) {
-        fire(mesh, p === 'thinking' ? 14 : p === 'idle' ? 2 : 8, 6);
-        lastPhase = p;
-      }
-      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + lvl * 0.9;
-      if (Math.random() < rate) fire(mesh, 1 + Math.floor(lvl * 3), 4);
-      drawSphere(g, mesh, c, size * 0.26, t, lvl, col);
+      const o = orbRef.current;
+      core.draw(g, size, {
+        t,
+        state: resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t }),
+        level: lvl,
+        acting: actingRef.current,
+        accent: ACCENTS[settingsRef.current.accent].c,
+      });
     };
     raf = requestAnimationFrame(frame);
     // Animation frames stop in a background tab, which would stop voice detection
@@ -1737,9 +1718,8 @@ export function EdithPage() {
     return () => {
       ticker.terminate();
       cancelAnimationFrame(raf);
-      orb?.dispose();
     };
-  }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
+  }, [finishUtterance, startRecorder, stopRecorder]);
 
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
@@ -1755,10 +1735,16 @@ export function EdithPage() {
     thinking: 'Processing',
     speaking: 'Speaking',
   }[phase];
+  const busy = phase === 'thinking' || phase === 'speaking' || taskOn;
+  const acting = taskOn || !!pilot;
+  const missionState: 'live' | 'done' | 'stopped' = !mission ? 'done' : mission.done && !taskOn ? 'done' : busy ? 'live' : 'stopped';
+  // The newest action is a draft that waits for your yes (power, commands, messages): offer the answer as buttons.
+  const latest = stats?.actions?.[0];
+  const awaiting = latest && /NOT done yet/i.test(latest.result) && Date.now() / 1000 - latest.ts < 600 ? latest : null;
 
   return (
     <div
-      className={`jv jv-${phase} jv-look-${look} ${vision && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
+      className={`jv jv-${phase} ${acting ? 'jv-acting' : ''} ${vision && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
       {vision && (
@@ -1785,33 +1771,36 @@ export function EdithPage() {
             ))}
         </div>
       )}
-      {look === 'humanoid' && (
-        <div className="jv-humanoid" aria-hidden>
-          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="EDITH humanoid" tabIndex={-1}
-            // its own opaque origin: code it loads from the CDN can never call EDITH's API
-            sandbox="allow-scripts" />
-        </div>
-      )}
       <style>{CSS}</style>
-      <div className="jv-grid" aria-hidden />
-      {/* Credit on every launch and in every screen recording */}
+      <div className="jv-lens" aria-hidden />
+      {/* Boot: the reticle draws in and locks, then the credit. On every launch and in every screen recording. */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">E·D·I·T·H</div>
+        <svg viewBox="0 0 200 200" className="jv-boot">
+          <circle cx="100" cy="100" r="62" className="jv-boot-ring" />
+          <circle cx="100" cy="100" r="44" className="jv-boot-ring jv-boot-ring2" />
+          <path d="M100 86 L112 107 L88 107 Z" className="jv-boot-tri" />
+          <g className="jv-boot-br">
+            <path d="M38 52 V38 H52" /><path d="M148 38 H162 V52" /><path d="M162 148 V162 H148" /><path d="M52 162 H38 V148" />
+          </g>
+        </svg>
+        <div className="jv-brand">E.D.I.T.H</div>
         <div className="jv-sub">Designed by {CREATOR}</div>
       </div>
 
       <header className="jv-top">
-        <div>
-          <div className="jv-brand">E·D·I·T·H</div>
+        <div className="jv-id">
+          <div className="jv-brand">E.D.I.T.H</div>
           <div className="jv-sub">
-            {link === 'pc' ? 'Neural interface · online' : link === 'synced' ? 'Phone · linked to PC' : 'Phone · standalone'}
+            <span className={`jv-link jv-link-${link}`} />
+            {link === 'pc' ? 'Linked to your PC' : link === 'synced' ? 'Phone · linked to PC' : 'Phone · standalone'}
+            <span className="jv-sep" />
+            <span className="jv-credit">Designed by {CREATOR}</span>
           </div>
-          <div className="jv-credit">Designed by {CREATOR}</div>
         </div>
         <div className="jv-top-right">
           <button
             type="button"
-            className={`jv-int ${phase === 'thinking' || phase === 'speaking' || taskOn ? 'jv-int-live' : ''}`}
+            className={`jv-int ${busy ? 'jv-int-live' : ''}`}
             onClick={interruptTask}
             aria-label="Interrupt: stop talking and the current task"
             title="Tap to interrupt (Ctrl+Alt+I): EDITH stops talking and stops the task she is on, and keeps listening. Stop all stops everything."
@@ -1838,100 +1827,150 @@ export function EdithPage() {
             <span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             <small>{now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</small>
           </div>
-          <button
-            className={`jv-icon jv-top-vision ${vision ? 'jv-icon-on' : ''}`}
-            onClick={() => setVision((v) => !v)}
-            aria-label={vision ? 'Exit vision mode' : 'Vision mode'}
-            aria-pressed={vision}
-            title="Vision mode: show EDITH anything through your webcam"
-          >
-            <Eye size={18} />
-          </button>
-          <button className="jv-icon" onClick={openActions} aria-label="Activity log" title="Everything EDITH did">
-            <History size={18} />
-          </button>
-          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Settings">
-            <Settings2 size={18} />
-          </button>
-          <button
-            className="jv-icon"
-            onClick={() => {
-              shutdown();
-              navigate('/');
-            }}
-            aria-label="Exit voice mode (Esc)"
-          >
-            <X size={18} />
-          </button>
+          <div className="jv-tools">
+            <button
+              className={`jv-icon jv-top-vision ${vision ? 'jv-icon-on' : ''}`}
+              onClick={() => setVision((v) => !v)}
+              aria-label={vision ? 'Exit vision mode' : 'Vision mode'}
+              aria-pressed={vision}
+              title="Vision mode: show EDITH anything through your webcam"
+            >
+              <Eye size={18} />
+            </button>
+            <button className="jv-icon" onClick={openActions} aria-label="Activity log" title="Everything EDITH did">
+              <History size={18} />
+            </button>
+            <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings">
+              <Settings2 size={18} />
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
-          <div className="jv-log-head">
-            <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-              <h2>Transcript</h2>
-              {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
+        <section className="jv-col jv-col-l">
+          <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Comms">
+            <div className="jv-log-head">
+              <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
+                <h2>Comms</h2>
+                {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
+                <ChevronDown className="jv-chev" size={16} aria-hidden />
+              </button>
+              {!folded.log && log.some((l) => l.role !== 'system') && (
+                <div className="jv-log-acts">
+                  {log.filter((l) => l.role !== 'system').length > 12 && (
+                    <button className="jv-mini-btn" title="Keep only the last 10 messages" onClick={() => void doClearChat(10)}>
+                      Trim
+                    </button>
+                  )}
+                  <button className="jv-mini-btn" title="Clear chat and archive transcript" aria-label="Clear chat" onClick={() => void doClearChat(0)}>
+                    <Trash2 size={12} aria-hidden />
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="jv-body" inert={folded.log}>
+              <div ref={logRef} className="jv-log-body" aria-live="polite">
+                {!log.some((l) => l.role !== 'system') && (
+                  <p className="jv-hint">Say “Hey Edith”, press Space or tap the core, then speak. Or type below.</p>
+                )}
+                {log.map((l, i) => (l.role !== 'system' || l.text.endsWith('(not your voice).') || l.text.startsWith('Cleared ') || l.text.startsWith('Chat cleared') || l.text.startsWith('Trimmed ')) && (
+                  <p key={i} className={`jv-line jv-${l.role}`}>
+                    <b>{l.role === 'user' ? 'You' : l.role === 'edith' ? 'EDITH' : 'System'}</b>
+                    {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
+                  </p>
+                ))}
+              </div>
+            </div>
+          </aside>
+
+          <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="Systems">
+            <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
+              <h2>Systems</h2>
+              {folded.sys && stats && (
+                <span className="jv-sum jv-sum-meters">
+                  <Meter mini label="CPU" pct={stats.cpu} />
+                  <Meter mini label="RAM" pct={(100 * stats.ram_used) / stats.ram_total} />
+                  {stats.gpu && <Meter mini label="GPU" pct={stats.gpu.util} />}
+                </span>
+              )}
               <ChevronDown className="jv-chev" size={16} aria-hidden />
             </button>
-            {!folded.log && log.some((l) => l.role !== 'system') && (
-              <div className="jv-log-acts">
-                {log.filter((l) => l.role !== 'system').length > 12 && (
-                  <button
-                    className="jv-mini-btn"
-                    title="Keep only the last 10 messages"
-                    onClick={() => void doClearChat(10)}
-                  >
-                    Trim
-                  </button>
+            <div className="jv-body" inert={folded.sys}>
+              <div>
+                {stats ? (
+                  <div className="jv-meters">
+                    <Meter label="CPU" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} />
+                    <Meter label="RAM" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used}/${stats.ram_total} GB`} />
+                    {stats.gpu && <Meter label="GPU" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
+                    {stats.gpu && <Meter label="VRAM" pct={(100 * stats.gpu.vram_used) / stats.gpu.vram_total} value={`${stats.gpu.vram_used}/${stats.gpu.vram_total} GB`} />}
+                  </div>
+                ) : (
+                  <p className="jv-hint">Connecting to EDITH’s server…</p>
                 )}
-                <button
-                  className="jv-mini-btn"
-                  title="Clear chat and archive transcript"
-                  aria-label="Clear chat"
-                  onClick={() => void doClearChat(0)}
-                >
-                  <Trash2 size={12} aria-hidden />
-                  Clear
-                </button>
+                <dl>
+                  <dt>Brain</dt>
+                  <dd
+                    title={
+                      stats?.model
+                        ? `${stats.provider ? `${stats.provider} / ` : ''}${stats.model}${stats.race_mode ? ` (${stats.race_mode})` : ''}${stats.configured_count ? ` · ${stats.ready_count ?? 0}/${stats.configured_count} APIs ready` : ''}`
+                        : undefined
+                    }
+                  >
+                    {stats?.model
+                      ? `${stats.model.split('/').pop()}${stats.race_mode ? ` · ${stats.race_mode}` : ''}`
+                      : settings.model !== 'edith-free'
+                        ? 'Local only'
+                        : stats?.configured_count === 0
+                          ? 'No API keys yet'
+                          : 'Auto · warming up'}
+                  </dd>
+                  <dt>Reply</dt>
+                  <dd className="jv-num">{!stats ? '—' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : 'no reply yet'}</dd>
+                  <dt>Ears</dt>
+                  <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
+                  <dt>Voice</dt>
+                  <dd>{settings.engine === 'edith' ? 'EDITH' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
+                  <dt>Focus</dt>
+                  <dd title={focusOn ? 'Commands go to this window until you open something else or say “I’m done with this tab”' : undefined}>{focusOn || 'none'}</dd>
+                  {stats?.gpu && <><dt>Graphics</dt><dd>{stats.gpu.name}</dd></>}
+                  {stats?.health && (
+                    <>
+                      <dt>Health</dt>
+                      <dd className={`jv-num ${stats.health.score < 60 ? 'jv-warn-text' : ''}`}>{Math.round(stats.health.score)}%</dd>
+                    </>
+                  )}
+                  <dt>Uptime</dt>
+                  <dd className="jv-num">{stats ? uptime(stats.uptime_s) : '—'}</dd>
+                </dl>
+                {stats?.health && (
+                  <div className="jv-meters jv-health">
+                    {stats.health.items.map((i) => (
+                      <div key={i.name} title={i.detail}><Meter label={i.name} pct={i.score} value={`${i.score}%`} warn="low" /></div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-          <div className="jv-body" inert={folded.log}>
-          <div ref={logRef} className="jv-log-body" aria-live="polite">
-            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
-            {log.map((l, i) => (l.role !== 'system' || l.text.endsWith('(not your voice).') || l.text.startsWith('Cleared ') || l.text.startsWith('Chat cleared') || l.text.startsWith('Trimmed ')) && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'You' : l.role === 'edith' ? 'EDITH' : 'System'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
-              </p>
-            ))}
-          </div>
-          </div>
-        </aside>
+            </div>
+          </aside>
+        </section>
 
-        <div className="jv-core-wrap">
+        <section className="jv-center">
           <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
-            <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
-              <g className="r2"><circle cx="200" cy="200" r="172" strokeWidth="2.5" strokeDasharray="290 70" /></g>
-              <g className="r3"><circle cx="200" cy="200" r="156" strokeWidth="7" strokeDasharray="38 13" opacity=".3" /></g>
-              <g className="r4"><circle cx="200" cy="200" r="140" strokeWidth="1.5" strokeDasharray="210 230" /></g>
-              <g className="r5"><circle cx="200" cy="200" r="124" strokeWidth="3" strokeDasharray="60 120" opacity=".8" /></g>
-              <circle cx="200" cy="200" r="112" strokeWidth="1" opacity=".5" />
-              <g className="jv-spin"><circle cx="200" cy="200" r="132" strokeWidth="4" strokeDasharray="90 740" /></g>
-            </svg>
-            {/* remounted when the orb style changes: a canvas keeps its first context type */}
-            <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
+            <canvas ref={canvasRef} className="jv-canvas" />
           </button>
-          <div className="jv-status" role="status">
-            <span className="jv-dot" />
-            {statusText}
+          <div className="jv-readout">
+            <div className="jv-status" role="status">
+              <span className="jv-dot" />
+              {acting && phase !== 'speaking' ? (pilot ? 'Pilot engaged' : 'Executing') : statusText}
+            </div>
+            {acting && (focusOn || pilot) && <div className="jv-target">Target · {pilot ? pilot.slice(0, 40) : focusOn}</div>}
           </div>
+          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
           <div className="jv-mode-pills">
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
-              <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
+              <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision'}
             </button>
             {!onPhone() && !learn.on && (
               <button
@@ -1940,7 +1979,7 @@ export function EdithPage() {
                 aria-pressed={!!pilot}
                 title="Pilot mode: tell EDITH what to do and it drives your mouse and keyboard. Esc twice stops it."
               >
-                <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : 'Pilot mode'}
+                <Crosshair size={16} aria-hidden /> {pilot ? 'Pilot on' : 'Pilot'}
               </button>
             )}
             {!onPhone() &&
@@ -2110,158 +2149,137 @@ export function EdithPage() {
                 </button>
               ))}
           </div>
-          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
-        </div>
+        </section>
 
-        <div className="jv-right">
-        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
-          <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>System</h2>
-            {folded.sys && stats && (
-              <span className="jv-sum jv-sum-meters">
-                <Meter mini label="CPU" pct={stats.cpu} />
-                <Meter mini label="RAM" pct={(100 * stats.ram_used) / stats.ram_total} />
-                {stats.gpu && <Meter mini label="GPU" pct={stats.gpu.util} />}
-              </span>
-            )}
-            <ChevronDown className="jv-chev" size={16} aria-hidden />
-          </button>
-          <div className="jv-body" inert={folded.sys}>
-          <div>
-          {stats && (
-            <div className="jv-meters">
-              <Meter label="CPU" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
-              <Meter label="RAM" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
-              {stats.gpu && <Meter label="GPU" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
-              {stats.gpu && <Meter label="VRAM" pct={(100 * stats.gpu.vram_used) / stats.gpu.vram_total} value={`${stats.gpu.vram_used} / ${stats.gpu.vram_total} GB`} />}
-            </div>
-          )}
-          {stats?.health && (
-            <div className="jv-health">
-              <Ring pct={stats.health.score} label="health" />
-              <div className="jv-meters">
-                {stats.health.items.map((i) => (
-                  <div key={i.name} title={i.detail}><Meter label={i.name} pct={i.score} value={`${i.score}%`} warn="low" /></div>
-                ))}
+        <section className="jv-col jv-col-r">
+          <aside className={`jv-panel jv-mission ${folded.now ? 'jv-folded' : ''} ${busy ? 'jv-mission-live' : ''}`} aria-label="Mission: what EDITH is doing" aria-live="polite">
+            <button className="jv-fold" onClick={() => fold('now')} aria-expanded={!folded.now}>
+              <h2>Mission</h2>
+              <span className="jv-sum"><span className={`jv-pulse ${busy ? 'jv-pulse-on' : ''}`} />{acting ? (pilot ? 'Pilot engaged' : 'Executing') : statusText}</span>
+              <ChevronDown className="jv-chev" size={16} aria-hidden />
+            </button>
+            <div className="jv-body" inert={folded.now}>
+              <div className="jv-mission-body">
+                {awaiting && (
+                  <div className="jv-ask" role="alert">
+                    <TriangleAlert size={18} aria-hidden />
+                    <div>
+                      <b>Your call</b>
+                      <p>{toolLabel(awaiting.tool)} is waiting for your go-ahead. {awaiting.args !== '{}' && <code>{briefArgs(awaiting.args)}</code>}</p>
+                      <div className="jv-ask-btns">
+                        <button type="button" className="jv-go-btn" onClick={() => void respond('yes')}>Yes, do it</button>
+                        <button type="button" className="jv-no-btn" onClick={() => void respond('no')}>No</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {mission ? (
+                  <div className="jv-obj">
+                    <div className="jv-obj-top">
+                      <span className={`jv-tag jv-tag-${missionState}`}>{{ live: 'In progress', done: 'Done', stopped: 'Stopped' }[missionState]}</span>
+                      <time className="jv-num">{clockTime(mission.at)}</time>
+                    </div>
+                    <p className="jv-obj-ask">{mission.ask}</p>
+                    {mission.steps.length > 0 ? (
+                      <ol className="jv-steps">
+                        {mission.steps.map((st) => {
+                          const shown = st.state === 'run' && missionState !== 'live' ? 'stop' : st.state;
+                          return (
+                            <li key={st.id} className={`jv-step jv-step-${shown}`}>
+                              <span className="jv-step-icon" aria-hidden>
+                                {shown === 'run' ? <CircleDashed size={14} /> : shown === 'done' ? <Check size={14} strokeWidth={2.5} /> : <X size={14} strokeWidth={2.5} />}
+                              </span>
+                              <span>{toolLabel(st.name)}</span>
+                              <small>{{ run: 'running', done: 'done', fail: 'failed', stop: 'stopped' }[shown]}</small>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    ) : (
+                      <p className="jv-hint">{missionState === 'live' ? 'Working it out…' : 'Answered without using any tools.'}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="jv-hint">No mission yet. Ask me to open an app, find something on the web, or check your PC.</p>
+                )}
+                {stats?.activity && <p className="jv-activity">{stats.activity}</p>}
+                {!!stats?.actions?.length && (
+                  <>
+                    <h3>Log</h3>
+                    <ol className="jv-feed">
+                      {stats.actions.slice(0, 8).map((a) => (
+                        <li key={a.ts}>
+                          <b>{toolLabel(a.tool)}</b>
+                          <time className="jv-num">{ago(a.ts)}</time>
+                          <span title={a.result}>{/NOT done yet/i.test(a.result) ? 'Waiting for your go-ahead' : a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, 'Read $1')}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </>
+                )}
               </div>
             </div>
-          )}
-          <dl>
-            <dt>Model</dt>
-            <dd
-              title={
-                stats?.model
-                  ? `${stats.provider ? `${stats.provider} / ` : ''}${stats.model}${stats.race_mode ? ` (${stats.race_mode})` : ''}${stats.configured_count ? ` · ${stats.ready_count ?? 0}/${stats.configured_count} APIs ready` : ''}`
-                  : undefined
-              }
-            >
-              {stats?.model
-                ? `${stats.model.split('/').pop()}${stats.race_mode ? ` · ${stats.race_mode}` : ''}`
-                : settings.model !== 'edith-free'
-                  ? 'Local only'
-                  : stats?.configured_count === 0
-                    ? 'No API keys yet'
-                    : 'Auto · warming…'}
-            </dd>
-            {stats?.gpu && <><dt>Graphics</dt><dd>{stats.gpu.name}</dd></>}
-            <dt>Speed</dt>
-            <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : 'no reply yet'}</dd>
-            <dt>Ears</dt>
-            <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
-            <dt>Voice</dt>
-            <dd>{settings.engine === 'edith' ? 'EDITH' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
-            <dt>Focus</dt>
-            <dd title={focusOn ? 'Commands go to this window until you open something else or say “I’m done with this tab”' : undefined}>{focusOn || 'none'}</dd>
-            <dt>Uptime</dt>
-            <dd>{stats ? uptime(stats.uptime_s) : 'connecting…'}</dd>
-          </dl>
-          </div>
-          </div>
-        </aside>
-
-        <aside className={`jv-panel jv-now ${folded.now ? 'jv-folded' : ''}`} aria-label="What EDITH is doing" aria-live="polite">
-          <button className="jv-fold" onClick={() => fold('now')} aria-expanded={!folded.now}>
-            <h2>Now</h2>
-            <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />{statusText}</span>
-            <ChevronDown className="jv-chev" size={16} aria-hidden />
-          </button>
-          <div className="jv-body" inert={folded.now}>
-          <div>
-            {stats?.activity && <p className="jv-activity">{stats.activity}</p>}
-            <ol className="jv-feed">
-              {(stats?.actions ?? []).map((a) => (
-                <li key={a.ts}>
-                  <b>{a.tool.replace(/_/g, ' ')}</b>
-                  <time>{ago(a.ts)}</time>
-                  <span title={a.result}>{a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, '$1')}</span>
-                </li>
-              ))}
-              {!stats?.actions?.length && <li className="jv-hint">Nothing yet. Ask me to do something.</li>}
-            </ol>
-          </div>
-          </div>
-        </aside>
-
-        {stats?.test && (stats.test.state === 'running' || Date.now() / 1000 - (stats.test.end ?? 0) < 3600) && (
-          <aside className={`jv-panel jv-test ${folded.test ? 'jv-folded' : ''}`} aria-label="Self test">
-            <button className="jv-fold" onClick={() => fold('test')} aria-expanded={!folded.test}>
-              <h2>Self test</h2>
-              <span className={`jv-sum jv-test-${stats.test.state}`}>
-                {stats.test.state === 'running' ? `${stats.test.done}${stats.test.total ? ` / ${stats.test.total}` : ''} · ${stats.test.section}` : `${stats.test.state} · ${stats.test.done} checks · ${Math.round(stats.test.took ?? 0)} s`}
-              </span>
-              <ChevronDown className="jv-chev" size={16} aria-hidden />
-            </button>
-            <div className="jv-body" inert={folded.test}>
-            <div>
-              <Meter
-                warn="none"
-                label={stats.test.state === 'running' ? `Running · ${stats.test.section}` : `Done · ${stats.test.state}`}
-                pct={stats.test.state === 'running' ? (stats.test.total ? (100 * stats.test.done) / stats.test.total : 50) : 100}
-                value={`${stats.test.done}${stats.test.total ? ` / ${stats.test.total}` : ''}`}
-              />
-              <ul className="jv-checks">
-                {(stats.test.checks ?? []).map((c, i) => (
-                  <li key={i} className={c.ok ? 'ok' : 'bad'} title={`${c.section}: ${c.name}`}>
-                    <span aria-label={c.ok ? 'passed' : 'failed'}>{c.ok ? '✓' : '✗'}</span>{c.name}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            </div>
           </aside>
-        )}
-
-        {bounty.active && bounty.recent && (
-          <aside className={`jv-panel jv-bounty ${folded.bounty ? 'jv-folded' : ''}`} aria-label="Bug bounty">
-            <button className="jv-fold" onClick={() => fold('bounty')} aria-expanded={!folded.bounty}>
-              <h2>Hunt · {bounty.active}</h2>
-              {folded.bounty && <span className="jv-sum">{bounty.findings?.length ?? 0} findings</span>}
-              <ChevronDown className="jv-chev" size={16} aria-hidden />
-            </button>
-            <div className="jv-body" inert={folded.bounty}>
-            <div>
-              <div className="jv-sev-row">
-                {(['critical', 'high', 'medium', 'low', 'info'] as const)
-                  .filter((sv) => bounty.counts?.[sv])
-                  .map((sv) => (
-                    <span key={sv} className={`jv-sev jv-sev-${sv}`}>{bounty.counts![sv]} {sv}</span>
+          {stats?.test && (stats.test.state === 'running' || Date.now() / 1000 - (stats.test.end ?? 0) < 3600) && (
+            <aside className={`jv-panel jv-test ${folded.test ? 'jv-folded' : ''}`} aria-label="Self test">
+              <button className="jv-fold" onClick={() => fold('test')} aria-expanded={!folded.test}>
+                <h2>Self test</h2>
+                <span className={`jv-sum jv-test-${stats.test.state}`}>
+                  {stats.test.state === 'running' ? `${stats.test.done}${stats.test.total ? ` / ${stats.test.total}` : ''} · ${stats.test.section}` : `${stats.test.state} · ${stats.test.done} checks · ${Math.round(stats.test.took ?? 0)} s`}
+                </span>
+                <ChevronDown className="jv-chev" size={16} aria-hidden />
+              </button>
+              <div className="jv-body" inert={folded.test}>
+              <div>
+                <Meter
+                  warn="none"
+                  label={stats.test.state === 'running' ? `Running · ${stats.test.section}` : `Done · ${stats.test.state}`}
+                  pct={stats.test.state === 'running' ? (stats.test.total ? (100 * stats.test.done) / stats.test.total : 50) : 100}
+                  value={`${stats.test.done}${stats.test.total ? ` / ${stats.test.total}` : ''}`}
+                />
+                <ul className="jv-checks">
+                  {(stats.test.checks ?? []).map((c, i) => (
+                    <li key={i} className={c.ok ? 'ok' : 'bad'} title={`${c.section}: ${c.name}`}>
+                      <span aria-label={c.ok ? 'passed' : 'failed'}>{c.ok ? <Check size={10} strokeWidth={3} aria-hidden /> : <X size={10} strokeWidth={3} aria-hidden />}</span>{c.name}
+                    </li>
                   ))}
-                {!bounty.findings?.length && <span className="jv-hint">No findings yet</span>}
+                </ul>
               </div>
-              <ul className="jv-finds">
-                {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
-                  <li key={i} className="jv-find">
-                    <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
-                    <span className="jv-find-title">{f.title}</span>
-                    <span className="jv-find-target">{f.target}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            </div>
-          </aside>
-        )}
-        </div>
+              </div>
+            </aside>
+          )}
+
+          {bounty.active && bounty.recent && (
+            <aside className={`jv-panel jv-bounty ${folded.bounty ? 'jv-folded' : ''}`} aria-label="Bug bounty">
+              <button className="jv-fold" onClick={() => fold('bounty')} aria-expanded={!folded.bounty}>
+                <h2>Hunt · {bounty.active}</h2>
+                {folded.bounty && <span className="jv-sum">{bounty.findings?.length ?? 0} findings</span>}
+                <ChevronDown className="jv-chev" size={16} aria-hidden />
+              </button>
+              <div className="jv-body" inert={folded.bounty}>
+              <div>
+                <div className="jv-sev-row">
+                  {(['critical', 'high', 'medium', 'low', 'info'] as const)
+                    .filter((sv) => bounty.counts?.[sv])
+                    .map((sv) => (
+                      <span key={sv} className={`jv-sev jv-sev-${sv}`}>{bounty.counts![sv]} {sv}</span>
+                    ))}
+                  {!bounty.findings?.length && <span className="jv-hint">No findings yet</span>}
+                </div>
+                <ul className="jv-finds">
+                  {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
+                    <li key={i} className="jv-find">
+                      <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
+                      <span className="jv-find-title">{f.title}</span>
+                      <span className="jv-find-target">{f.target}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              </div>
+            </aside>
+          )}
+        </section>
       </main>
 
       <form className="jv-bar" onSubmit={sendTyped}>
@@ -2269,8 +2287,9 @@ export function EdithPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message EDITH</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
-        <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
+        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Give EDITH a command…" autoComplete="off" />
+        <kbd className="jv-kbd" aria-hidden>Enter</kbd>
+        <button type="submit" className="jv-icon jv-send" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
       </form>
@@ -2309,7 +2328,6 @@ export function EdithPage() {
         <div className="jv-scrim jv-tour-scrim" onClick={closeSupport}>
           <section className="jv-panel jv-support" role="dialog" aria-label="Your month with EDITH" onClick={(e) => e.stopPropagation()}>
             <header className="jv-support-top">
-              <small>{month.done ? 'EDITH // YOUR MONTH, WRAPPED' : 'EDITH // HELLO, HUMAN'}</small>
               <button className="jv-icon" onClick={closeSupport} aria-label="Close" autoFocus>
                 <X size={18} />
               </button>
@@ -2365,23 +2383,6 @@ export function EdithPage() {
                 ))}
               </div>
             </fieldset>
-
-            <label>
-              Look
-              <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                <option value="orb">Orb</option>
-                <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
-              </select>
-            </label>
-
-            <label>
-              Core
-              <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="lens">Lens (optical reticle, reacts to every state)</option>
-                <option value="neural">Neural orb (particle cloud in your theme colour)</option>
-                <option value="classic">Classic web (lighter, no WebGL)</option>
-              </select>
-            </label>
 
             <label>
               Brain
@@ -2896,24 +2897,38 @@ function uptime(s: number): string {
   return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
-/** "12s ago", "4m ago" for the Now feed. */
+const TOOL_LABELS: Record<string, string> = {
+  desktop_click: 'Click', desktop_type: 'Type', desktop_keys: 'Press keys', desktop_elements: 'Read the window',
+  desktop_point: 'Point', desktop_scroll: 'Scroll', web_search: 'Search the web', open_website: 'Open website',
+  open_app: 'Open app', open_anything: 'Open', open_url: 'Open link', run_code: 'Run command', ui_look: 'Look at the window',
+  ui_act: 'Act in the window', read_screen: 'Read the screen', power: 'Power', get_weather: 'Weather', self_dev: 'Self-dev',
+  morning_brief: 'Morning brief', system_status: 'System check', remember: 'Remember', edith_upgrades: 'Upgrades',
+  send_whatsapp: 'WhatsApp message', keys: 'Press keys', click: 'Click',
+};
+/** "desktop_click" -> "Click", "approved:power" -> "Approved · Power". */
+function toolLabel(name: string): string {
+  const approved = name.startsWith('approved:');
+  const raw = approved ? name.slice(9) : name;
+  const label = TOOL_LABELS[raw] ?? raw.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  return approved ? `Approved · ${label}` : label;
+}
+/** The one or two values that say what a draft will do, e.g. "shutdown". */
+function briefArgs(json: string): string {
+  try {
+    const o = JSON.parse(json) as Record<string, unknown>;
+    return Object.values(o).filter((v) => typeof v === 'string' || typeof v === 'number').map(String).join(' · ').slice(0, 80);
+  } catch {
+    return json.slice(0, 80);
+  }
+}
+function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** "12s ago", "4m ago" for the Mission log. */
 function ago(ts: number): string {
   const s = Math.max(0, Date.now() / 1000 - ts);
   return s < 60 ? `${Math.round(s)}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
-}
-
-/** A circular score gauge, for the system check's overall health. */
-function Ring({ pct, label }: { pct: number; label: string }) {
-  const c = 2 * Math.PI * 34;
-  return (
-    <div className={`jv-ring${pct < 60 ? ' jv-hot' : ''}`} role="img" aria-label={`${Math.round(pct)}% ${label}`}>
-      <svg viewBox="0 0 80 80" aria-hidden>
-        <circle cx="40" cy="40" r="34" className="bg" />
-        <circle cx="40" cy="40" r="34" className="fg" strokeDasharray={`${(c * pct) / 100} ${c}`} />
-      </svg>
-      <b>{Math.round(pct)}<small>%</small></b><span>{label}</span>
-    </div>
-  );
 }
 
 function Meter({ label, pct, value, spark, mini, warn = 'high' }: { label: string; pct: number; value?: string; spark?: number[]; mini?: boolean; warn?: 'high' | 'low' | 'none' }) {
@@ -2937,428 +2952,436 @@ function Meter({ label, pct, value, spark, mini, warn = 'high' }: { label: strin
 }
 
 const CSS = `
-.jv{--bg:#070203;--panel:rgba(18,4,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#ffe8e4;--muted:#c49a95;
-  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#160405) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+/* ---- Stark Lens: the view through EDITH's glasses. Near-black, warm lens-white hairlines,
+   gold (the accent) only for what is live. No boxes: corner brackets mark each panel.
+   Barlow Condensed for labels, system UI for reading, JetBrains Mono for numbers only. See DESIGN.md. ---- */
+@font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-500.woff2) format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-600.woff2) format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-700.woff2) format("woff2");font-weight:700;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-500.woff2) format("woff2");font-weight:500;font-display:swap}
+.jv{--bg:#07080a;--ink:#f2eee6;--muted:#a39e93;--faint:rgba(242,238,230,.13);--hair:rgba(242,238,230,.07);
+  --warn:#ff8a3d;--danger:#ff4b3e;--ok:#7bd88f;--panel:rgba(242,238,230,.018);--line:var(--faint);--text:var(--ink);
+  --label:"Barlow Condensed","Bahnschrift","Segoe UI Variable","Segoe UI",sans-serif;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,ui-monospace,monospace;
+  --ease:cubic-bezier(.16,1,.3,1);--br:color-mix(in srgb,var(--ink) 42%,transparent);
+  position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;color:var(--ink);
+  background:radial-gradient(ellipse 60% 55% at 50% 44%,#101114 0%,var(--bg) 60%,#030304 100%);
+  font:15px/1.5 "Segoe UI Variable Text","Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;
+  caret-color:var(--acc);scrollbar-color:var(--faint) transparent;accent-color:var(--acc)}
 .jv *{box-sizing:border-box}
-.jv-grid{position:absolute;inset:0;pointer-events:none;
-  background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
-  background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
-.jv-credit:hover{color:var(--acc);opacity:1}
-.jv-support{width:min(860px,calc(100% - 32px));max-height:calc(100% - 32px);overflow-y:auto;gap:10px;padding:18px 24px;color:var(--text);text-align:center}
-.jv-support-top{display:flex;justify-content:space-between;align-items:center;text-align:left}.jv-support-top small{letter-spacing:.18em;color:var(--acc);font:600 11px "Cascadia Mono",Consolas,monospace}
+.jv ::selection{background:color-mix(in srgb,var(--acc) 38%,transparent);color:#fff}
+.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible,.jv a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.jv-num,.jv time{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
+/* the lens itself: a faint rim and a vignette, as if looking through glass */
+.jv-lens{position:absolute;inset:0;pointer-events:none;z-index:0;
+  background:radial-gradient(ellipse 118% 108% at 50% 50%,transparent 63.6%,color-mix(in srgb,var(--acc) 12%,transparent) 63.8%,transparent 64.1%),
+    radial-gradient(ellipse 100% 100% at 50% 50%,transparent 58%,rgba(0,0,0,.55) 100%)}
+.jv-top,.jv-stage,.jv-bar{position:relative;z-index:1}
 
-.jv-support h2{margin:4px 0 0;letter-spacing:.14em;text-transform:uppercase;color:var(--acc)}
-.jv-support-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:6px}
-.jv-support-cards article{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
-.jv-support-cards small{align-self:flex-start;color:var(--acc);font:600 10px "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
-.jv-support-cards h3{margin:0;font-size:15px}.jv-support-cards p{margin:0;font-size:12px;color:var(--muted)}
-.jv-support-cards img{width:120px;height:120px;border-radius:6px}.jv-support-cards code{word-break:break-all;font-size:10px;opacity:.85}
-.jv-support-foot{margin:4px 0 0;font-size:11px;color:var(--muted)}
-.jv-wrapped{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.jv-wrapped div{border:1px solid var(--line);border-radius:12px;padding:12px;opacity:0;transform:translateY(12px);animation:jv-rise .6s forwards}
-.jv-wrapped div:nth-child(2){animation-delay:.3s}.jv-wrapped div:nth-child(3){animation-delay:.6s}
-.jv-wrapped big{display:block;font:800 32px/1.1 "Segoe UI",sans-serif;background:linear-gradient(90deg,var(--acc),color-mix(in srgb,var(--acc) 55%,#fff));-webkit-background-clip:text;background-clip:text;color:transparent}.jv-wrapped small{color:var(--muted);font-size:12px}
-@keyframes jv-rise{to{opacity:1;transform:none}}
-.jv-support .jv-punch{margin:6px 0 2px;font:600 19px/1.4 "Segoe UI",system-ui,sans-serif;letter-spacing:.01em;text-transform:none;color:var(--text)}
-.jv-cuppa{display:inline-block;min-width:3.4em;color:color-mix(in srgb,var(--acc) 55%,#fff);animation:jv-rise .3s forwards;opacity:0;transform:translateY(6px)}
-.jv-support-foot a{color:color-mix(in srgb,var(--acc) 55%,#fff)}.jv-later{background:none;border:none;color:var(--muted);text-decoration:underline dotted;cursor:pointer;font:inherit}
-.jv-support-cards .jv-reset{height:auto;padding:8px 16px;white-space:nowrap;text-decoration:none;font-size:13px;margin-top:auto}
-.jv-pair code{user-select:all;word-break:break-all;color:var(--acc)}
-.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.6s ease forwards}
-.jv-splash .jv-brand{font-size:34px}
-.jv-splash .jv-url{text-transform:none;letter-spacing:.1em}
-@keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
-@media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
-.jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+/* ---- boot ---- */
+.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  background:var(--bg);pointer-events:none;animation:jv-splash 2.9s var(--ease) forwards}
+.jv-boot{width:168px;height:168px;fill:none;stroke:var(--ink);stroke-width:1}
+.jv-boot-ring{stroke-dasharray:400;stroke-dashoffset:400;animation:jv-draw .9s var(--ease) .1s forwards;opacity:.55}
+.jv-boot-ring2{stroke:var(--acc);stroke-width:1.5;stroke-dasharray:120 30;animation-delay:.3s;opacity:1}
+.jv-boot-br{stroke:var(--acc);stroke-width:2;transform-origin:100px 100px;transform:scale(1.5);opacity:0;animation:jv-lock .55s cubic-bezier(.3,1.6,.5,1) 1s forwards}
+.jv-boot-tri{stroke:var(--acc);stroke-width:1.5;fill:var(--acc);fill-opacity:0;animation:jv-fill .4s ease-out 1.45s forwards}
+.jv-splash .jv-brand{font-size:30px;opacity:0;animation:jv-in .5s var(--ease) 1.2s forwards}
+.jv-splash .jv-sub{opacity:0;animation:jv-in .5s var(--ease) 1.45s forwards}
+@keyframes jv-draw{to{stroke-dashoffset:0}}
+@keyframes jv-lock{to{transform:none;opacity:1}}
+@keyframes jv-fill{to{fill-opacity:.9}}
+@keyframes jv-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes jv-splash{0%,78%{opacity:1}100%{opacity:0;visibility:hidden}}
+
+/* ---- header ---- */
+.jv-top{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:20px 28px 14px}
+.jv-brand{font:700 22px/1 var(--label);letter-spacing:.42em;color:var(--ink);margin-right:-.42em}
+.jv-sub{display:flex;align-items:center;gap:8px;margin-top:8px;font:500 12.5px/1 var(--label);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.jv-link{width:6px;height:6px;border-radius:50%;background:var(--muted)}
+.jv-link-pc,.jv-link-synced{background:var(--ok)}
+.jv-sep{width:1px;height:10px;background:var(--faint)}
+.jv-credit{color:var(--muted)}
 .jv-top-right{display:flex;align-items:center;gap:10px}
-.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Cascadia Mono",Consolas,monospace}
-.jv-clock span{font-size:22px;letter-spacing:.06em}
-.jv-clock small{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.15em}
-.jv-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);cursor:pointer;transition:background .2s,border-color .2s}
-.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 14%,transparent);border-color:var(--acc)}
-.jv-icon:disabled{opacity:.4;cursor:default}
-.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.jv-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 24px}
-.jv-panel{display:flex;flex-direction:column;min-height:0;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(160deg,color-mix(in srgb,var(--acc) 7%,transparent),transparent 45%),var(--panel);backdrop-filter:blur(10px) saturate(1.2);box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 1px 0 color-mix(in srgb,var(--acc) 18%,transparent);position:relative;transition:padding .3s ease,box-shadow .3s ease}
-.jv-panel::before,.jv-panel::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--acc);border-style:solid}
-.jv-panel::before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-top-left-radius:14px}
-.jv-panel::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-bottom-right-radius:14px}
-.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-log{position:absolute;top:8px;left:24px;width:min(340px,27vw);max-height:calc(100% - 16px)}
-.jv-right{position:absolute;top:8px;right:24px;bottom:8px;width:min(320px,26vw);display:flex;flex-direction:column;gap:12px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:8px;mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
-.jv-right>.jv-panel{flex:none}
-.jv-log-head{display:flex;align-items:center;gap:8px}
-.jv-log-head .jv-fold{flex:1;min-width:0}
-.jv-log-acts{display:flex;gap:5px;flex:none}
-.jv-mini-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--muted);font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
-.jv-mini-btn:hover:not(:disabled){color:var(--text);border-color:var(--acc)}
-.jv-mini-btn:disabled{opacity:.4;cursor:default}
-.jv-brain-box{gap:10px!important;padding:12px!important;border:1px solid var(--line)!important;border-radius:10px;background:rgba(255,255,255,.02)}
-.jv-brain-box legend{padding:0 4px;font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}
-.jv-row-btns{display:flex;flex-wrap:wrap;gap:8px}
-.jv-row-btns .jv-reset{flex:1 1 110px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;font-size:12px}
-.jv-keys-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
-.jv-key-row{display:flex;flex-direction:column;gap:5px;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:12px}
-.jv-key-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
-.jv-key-top span{display:flex;align-items:center;gap:6px}
-.jv-key-top b{color:var(--text);font-weight:600}
-.jv-key-top em{font-style:normal;font-size:10px;padding:1px 5px;border:1px solid var(--acc);border-radius:4px;color:var(--acc);text-transform:uppercase}
-.jv-key-top small{color:var(--muted)}
-.jv-key-top a{color:var(--acc);font-size:11px;text-decoration:none}
-.jv-key-top a:hover{text-decoration:underline}
-.jv-kdot{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
-.jv-kdot.ok{background:#3dffa8;box-shadow:0 0 6px #3dffa8}
-.jv-kdot.bad{background:#ff6b6b;box-shadow:0 0 6px #ff6b6b}
-.jv-key-in{display:flex;gap:6px}
-.jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:#0a1a22;color:var(--text);font-size:12px}
-.jv-key-err{color:#ff8f8f;font-size:11px;overflow-wrap:anywhere}
-.jv-task-map{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
-.jv-tmap-card{display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--line);border-radius:8px;background:rgba(0,0,0,.18);font-size:11px}
-.jv-tmap-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
-.jv-tmap-head b{color:var(--text);font-size:12px}
-.jv-tmap-head em{font-style:normal;font-size:9px;padding:1px 5px;border:1px solid var(--acc);border-radius:4px;color:var(--acc);text-transform:uppercase;white-space:nowrap}
-.jv-tmap-goal{color:var(--muted);font-size:10px}
-.jv-tmap-tiers{display:flex;flex-direction:column;gap:3px;margin-top:2px}
-.jv-tmap-row{display:grid;grid-template-columns:52px 1fr auto;align-items:center;gap:6px}
-.jv-tmap-tier{color:var(--acc);font:600 9px/1 "Cascadia Mono",Consolas,monospace;text-transform:uppercase}
-.jv-tmap-row code{font-size:10px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-tmap-row small{color:var(--muted);font-size:10px;white-space:nowrap}
-.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
-.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-edith b{color:var(--acc)}
-.jv-system{color:#ffb4a8;font-size:13px}
-.jv-hint{margin:0;color:var(--muted);font-size:14px}
-.jv-dots{animation:jv-blink 1s steps(2) infinite}
-.jv-sys{flex:none}
-.jv-sys dd{font-size:12px}
-.jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:12px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
-.jv-sys dt{color:var(--muted);font:11px/1.7 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase}
-.jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
-.jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
-.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-find{flex:none;display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:12px}
-.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-find-target{color:var(--muted);font:11px/1.4 "Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
-.jv-sev-critical{color:#ff3b3b}
-.jv-sev-high{color:#ff6b3d}
-.jv-sev-medium{color:#ffb13d}
-.jv-sev-low{color:#ffe14d}
-.jv-sev-info{color:#8fb9c9}
-.jv-core-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
-.jv-core{position:relative;width:min(56vh,46vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
-.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);overflow:visible;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 55%,transparent))}
-.jv-rings g{transform-origin:200px 200px;will-change:transform}
-.jv-canvas{position:absolute;inset:0;width:100%;height:100%}
-.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
-.jv-mode-pills{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
-.jv-vis-pill{display:inline-flex;align-items:center;gap:8px;padding:9px 18px;border-radius:999px;border:1px solid var(--acc);
-  background:rgba(0,0,0,.45);color:#fff;font:600 13px/1 inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
-.jv-vis-pill:hover,.jv-vis-pill.jv-on{background:var(--acc);box-shadow:0 0 18px var(--acc)}
-.jv-icon-on{color:#fff;background:var(--acc)}
-.jv-vision-full{background:transparent}
-.jv-vision-full .jv-grid,.jv-vision-full .jv-humanoid{display:none}
-.jv-vision-full .jv-stage{pointer-events:none}
-.jv-vision-full .jv-stage>*{pointer-events:auto}
-.jv-vision-full .jv-core,.jv-vision-full .jv-panel,.jv-vision-full .jv-right,.jv-vision-full .jv-live,.jv-vision-full .jv-credit,.jv-vision-full .jv-sub{display:none}
-.jv-vision-full .jv-core-wrap{align-self:end;margin-bottom:6px}
-.jv-vision-full .jv-status{background:rgba(0,0,0,.55);padding:6px 12px;border-radius:999px}
-.jv-vision-mini>:not(.jv-vis){display:none!important}
-.jv-captions{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:2;width:min(760px,86vw);
-  display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;text-align:center}
-.jv-cap{margin:0;padding:8px 14px;border-radius:12px;background:rgba(0,0,0,.62);color:#fff;font-size:17px;line-height:1.4;
-  max-height:5.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
-.jv-cap-user{font-size:14px;color:rgba(255,255,255,.75)}
-.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
-.jv-look-humanoid .jv-grid{display:none}
-.jv-look-humanoid .jv-core{display:none}
+.jv-tools{display:flex;gap:6px;padding-left:10px;border-left:1px solid var(--hair)}
+.jv-clock{display:flex;flex-direction:column;align-items:flex-end;gap:3px;margin:0 6px 0 10px}
+.jv-clock span{font:500 19px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.jv-clock small{font:600 11px/1 var(--label);letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-icon{display:grid;place-items:center;width:40px;height:40px;border:1px solid var(--faint);border-radius:2px;background:transparent;color:var(--ink);cursor:pointer;transition:background .16s,border-color .16s,color .16s}
+.jv-icon:hover:not(:disabled){background:var(--hair);border-color:var(--br)}
+.jv-icon:disabled{opacity:.35;cursor:default}
+.jv-icon-on{color:#120d04;background:var(--acc);border-color:var(--acc)}
+.jv-int,.jv-kill{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 15px;border-radius:2px;cursor:pointer;
+  font:600 13px/1 var(--label);letter-spacing:.18em;text-transform:uppercase;background:transparent;transition:background .16s,border-color .16s,color .16s}
+.jv-int{border:1px solid var(--faint);color:var(--ink)}
+.jv-int:hover{border-color:var(--warn);color:var(--warn)}
+.jv-int-live{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
+.jv-int:focus-visible{outline-color:var(--warn)}
+.jv-kill{border:1px solid color-mix(in srgb,var(--danger) 55%,transparent);color:var(--danger)}
+.jv-kill:hover{background:color-mix(in srgb,var(--danger) 12%,transparent);border-color:var(--danger)}
+.jv-kill:focus-visible{outline-color:var(--danger)}
+.jv-kill-armed{background:var(--danger);border-color:var(--danger);color:#160403;animation:jv-kill-pulse 1.8s ease-in-out infinite}
+.jv-kill-armed:hover{background:color-mix(in srgb,var(--danger) 86%,#fff)}
+.jv-kill-stale{border-style:dashed;color:var(--warn);border-color:color-mix(in srgb,var(--warn) 60%,transparent)}
+.jv-kill[aria-busy=true]{cursor:progress;opacity:.85}
+@keyframes jv-kill-pulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--danger) 22%,transparent)}}
 
-.jv-look-humanoid .jv-core-wrap{align-self:end;margin-bottom:6px}
+/* ---- stage: Comms + Systems | core | Mission ---- */
+.jv-stage{display:grid;grid-template-columns:minmax(270px,330px) minmax(0,1fr) minmax(310px,380px);gap:28px;padding:6px 28px 0;min-height:0}
+.jv-col{display:flex;flex-direction:column;gap:14px;min-height:0}
+.jv-col-l .jv-log{flex:1 1 auto;min-height:120px}
+.jv-col-l .jv-sys{flex:0 1 auto;min-height:0;overflow:hidden}
+.jv-col-l .jv-sys .jv-body>div{overflow-y:auto;scrollbar-width:none}
+.jv-col-r{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.jv-col-r .jv-mission{flex:1 0 auto}
+.jv-col-r>.jv-panel:not(.jv-mission){flex:none}
 
-.jv-look-humanoid{background:#030102;--panel:rgba(10,2,3,.28)}
-.jv-top,.jv-stage,.jv-bar{z-index:1}
-.jv-fold{display:flex;align-items:center;gap:10px;width:100%;min-height:28px;padding:0;border:0;background:none;color:var(--acc);cursor:pointer;font:inherit;text-align:left}
-.jv-fold h2{margin:0!important}
+/* panels: four corner brackets, no box */
+.jv-panel{position:relative;display:flex;flex-direction:column;min-height:0;padding:16px 18px;--b:var(--br);
+  background:
+    linear-gradient(var(--b),var(--b)) top left/14px 1px no-repeat,linear-gradient(var(--b),var(--b)) top left/1px 14px no-repeat,
+    linear-gradient(var(--b),var(--b)) top right/14px 1px no-repeat,linear-gradient(var(--b),var(--b)) top right/1px 14px no-repeat,
+    linear-gradient(var(--b),var(--b)) bottom left/14px 1px no-repeat,linear-gradient(var(--b),var(--b)) bottom left/1px 14px no-repeat,
+    linear-gradient(var(--b),var(--b)) bottom right/14px 1px no-repeat,linear-gradient(var(--b),var(--b)) bottom right/1px 14px no-repeat,
+    var(--panel);transition:padding .3s var(--ease)}
+.jv-mission-live{--b:var(--acc)}
+.jv-panel h2,.jv-drawer h2{margin:0;font:600 13px/1 var(--label);letter-spacing:.28em;text-transform:uppercase;color:var(--ink)}
+.jv-panel h3{margin:18px 0 6px;padding-top:14px;border-top:1px solid var(--hair);font:600 12px/1 var(--label);letter-spacing:.24em;text-transform:uppercase;color:var(--muted)}
+.jv-fold{display:flex;align-items:center;gap:12px;width:100%;min-height:26px;padding:0;border:0;background:none;color:var(--ink);cursor:pointer;font:inherit;text-align:left}
 .jv-fold h2{flex:none}
-.jv-chev{margin-left:auto;flex:none;color:var(--muted);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+.jv-chev{margin-left:auto;flex:none;color:var(--muted);transition:transform .32s var(--ease)}
+.jv-fold:hover .jv-chev{color:var(--ink)}
 .jv-folded .jv-chev{transform:rotate(-90deg)}
-.jv-fold:hover .jv-chev{color:var(--acc)}
-.jv-sum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px;animation:jv-fade .35s ease}
-.jv-sum-meters{display:flex;gap:10px;justify-content:flex-end}
-.jv-body{display:grid;grid-template-rows:minmax(0,1fr);flex:1;min-height:0;opacity:1;margin-top:12px;transition:grid-template-rows .4s cubic-bezier(.2,.8,.2,1),opacity .3s ease,margin-top .4s ease}
+.jv-folded{padding:12px 18px}
+.jv-sum{flex:1;min-width:0;display:flex;align-items:center;gap:8px;justify-content:flex-end;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12.5px}
+.jv-sum-meters{gap:10px}
+.jv-body{display:grid;grid-template-rows:minmax(0,1fr);flex:1;min-height:0;opacity:1;margin-top:14px;transition:grid-template-rows .4s var(--ease),opacity .3s ease,margin-top .4s var(--ease)}
 .jv-body>*{min-height:0;overflow:hidden}
 .jv-body>.jv-log-body{overflow-y:auto}
 .jv-folded .jv-body{grid-template-rows:minmax(0,0fr);opacity:0;margin-top:0}
-.jv-meters{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
-.jv-meter:has(svg){grid-column:1/-1}
-.jv-meter{display:grid;grid-template-columns:1fr auto;gap:5px 10px;align-items:baseline}
-.jv-meter span{font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-meter b{font:600 12px/1 "Cascadia Mono",Consolas,monospace;color:var(--text);font-variant-numeric:tabular-nums}
-.jv-track{grid-column:1/-1;position:relative;height:6px;border-radius:3px;background:color-mix(in srgb,var(--acc) 12%,transparent);overflow:hidden}
-.jv-track::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--acc) 55%,transparent),var(--acc));box-shadow:0 0 10px var(--acc);transition:width .8s cubic-bezier(.2,.8,.2,1)}
-.jv-meter:has(svg) .jv-track{height:22px;background:color-mix(in srgb,var(--acc) 8%,transparent)}
-.jv-meter:has(svg) .jv-track::before{display:none}
-.jv-track svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);stroke-width:1.2;vector-effect:non-scaling-stroke;filter:drop-shadow(0 0 3px var(--acc))}
-.jv-hot b{color:#ffcf6b}
-.jv-health{display:grid;grid-template-columns:64px 1fr;gap:12px;align-items:center;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--line)}
-.jv-health .jv-meters{grid-template-columns:1fr;gap:6px}
-.jv-health .jv-meter{grid-template-columns:92px 1fr 36px;align-items:center;gap:8px}
-.jv-health .jv-meter span{grid-column:1;grid-row:1;letter-spacing:.04em}
+.jv-hint{margin:0;color:var(--muted);font-size:13.5px;line-height:1.5}
+
+/* Comms */
+.jv-log-head{display:flex;align-items:center;gap:8px}
+.jv-log-head .jv-fold{flex:1;min-width:0}
+.jv-log-acts{display:flex;gap:6px;flex:none}
+.jv-mini-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--faint);border-radius:2px;background:transparent;color:var(--muted);
+  font:600 11.5px/1 var(--label);letter-spacing:.14em;text-transform:uppercase;cursor:pointer;transition:color .16s,border-color .16s}
+.jv-mini-btn:hover:not(:disabled){color:var(--ink);border-color:var(--br)}
+.jv-mini-btn:disabled{opacity:.4;cursor:default}
+.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:6px;scrollbar-width:thin}
+.jv-line{flex:none;margin:0;font-size:14.5px;line-height:1.55;color:var(--ink);animation:jv-in .3s var(--ease)}
+.jv-line b{display:block;margin-bottom:2px;font:600 11.5px/1.5 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--muted)}
+.jv-edith b{color:var(--acc)}
+.jv-user{color:color-mix(in srgb,var(--ink) 82%,var(--muted))}
+.jv-system{color:var(--muted);font-size:13px}
+.jv-dots{color:var(--acc);animation:jv-blink 1s steps(2) infinite}
+
+/* Systems */
+.jv-meters{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.jv-meter{display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:baseline}
+.jv-meter span{font:600 11.5px/1 var(--label);letter-spacing:.16em;text-transform:uppercase;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-meter b{font:500 12px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.jv-track{grid-column:1/-1;position:relative;height:3px;background:var(--hair);overflow:hidden}
+.jv-track::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc);transition:width .8s var(--ease)}
+.jv-hot b{color:var(--warn)}
+.jv-hot .jv-track::before,.jv-hot.jv-mini b::before{background:var(--warn)}
+.jv-mini{display:flex;flex-direction:column;gap:4px;width:40px}
+.jv-mini i{font:600 10px/1 var(--label);font-style:normal;letter-spacing:.14em;color:var(--muted)}
+.jv-mini b{position:relative;height:3px;background:var(--hair);overflow:hidden}
+.jv-mini b::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc);transition:width .8s ease}
+.jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:7px 14px;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--hair);font-size:13px}
+.jv-sys dt{font:600 11.5px/1.6 var(--label);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-sys dd.jv-num{font-size:12px}
+.jv-warn-text{color:var(--warn)}
+.jv-health{grid-template-columns:1fr;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--hair)}
+.jv-health .jv-meter{grid-template-columns:96px 1fr 40px;align-items:center;gap:10px}
+.jv-health .jv-meter span{grid-column:1;grid-row:1;letter-spacing:.06em}
 .jv-health .jv-meter b{grid-column:3;grid-row:1;text-align:right;font-size:11px}
-.jv-health .jv-track{grid-column:2;grid-row:1;height:4px}
+.jv-health .jv-track{grid-column:2;grid-row:1}
 
-.jv-ring{position:relative;width:64px;aspect-ratio:1;display:grid;place-items:center;align-content:center}
-.jv-ring svg{position:absolute;inset:0;transform:rotate(-90deg);fill:none;stroke-width:6}
-.jv-ring .bg{stroke:color-mix(in srgb,var(--acc) 14%,transparent)}
-.jv-ring .fg{stroke:var(--acc);stroke-linecap:round;filter:drop-shadow(0 0 5px var(--acc));transition:stroke-dasharray 1s cubic-bezier(.2,.8,.2,1)}
-.jv-ring.jv-hot .fg{stroke:#ffb13d;filter:drop-shadow(0 0 5px #ffb13d)}
-.jv-ring b{font:600 17px/1 "Cascadia Mono",Consolas,monospace;color:var(--text)}
-.jv-ring small{font-size:11px;color:var(--muted)}
-.jv-ring span{font:8px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-checks{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:5px 10px;max-height:190px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-checks li{display:flex;gap:6px;align-items:center;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:jv-fade .35s ease}
-.jv-checks li span{flex:none;width:14px;height:14px;display:grid;place-items:center;border-radius:50%;font-size:9px;color:#06110a;background:#5fe08a;box-shadow:0 0 6px #5fe08a}
-.jv-checks li.bad{color:var(--text)}
-.jv-checks li.bad span{background:#ff3b3b;color:#fff;box-shadow:0 0 6px #ff3b3b}
-.jv-test-passed{color:#5fe08a}
-.jv-now .jv-sum{display:flex;align-items:center;gap:7px;color:var(--text)}
-.jv-pulse{flex:none;width:7px;height:7px;border-radius:50%;background:var(--muted)}
-.jv-pulse-listening,.jv-pulse-thinking,.jv-pulse-speaking{background:var(--acc);box-shadow:0 0 8px var(--acc);animation:jv-blink 1.1s ease-in-out infinite}
-@keyframes jv-blink{50%{opacity:.35}}
-.jv-activity{margin:0 0 10px;padding:8px 10px;border-left:2px solid var(--acc);background:color-mix(in srgb,var(--acc) 8%,transparent);font-size:12px;line-height:1.5}
-.jv-feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-feed li{flex:none;display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding-left:10px;border-left:1px solid var(--line);animation:jv-fade .35s ease}
-.jv-feed li:first-child{border-left-color:var(--acc)}
-.jv-feed b{font:600 11px/1.4 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
-.jv-feed time{font:10px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--muted)}
-.jv-feed span{grid-column:1/-1;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-test-failed{color:#ff6b6b}
+/* ---- the core ---- */
+.jv-center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-width:0;min-height:0}
+.jv-core{position:relative;width:min(54vh,100%,500px);aspect-ratio:1;flex:none;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.jv-core:focus-visible{outline-offset:-12px}
+.jv-canvas{position:absolute;inset:0;width:100%;height:100%}
+.jv-readout{display:flex;flex-direction:column;align-items:center;gap:6px;min-height:42px}
+.jv-status{display:flex;align-items:center;gap:10px;font:600 15px/1 var(--label);letter-spacing:.36em;text-transform:uppercase;color:var(--ink);margin-right:-.36em}
+.jv-dot{width:7px;height:7px;background:var(--acc);transform:rotate(45deg)}
+.jv-idle:not(.jv-acting) .jv-dot{background:var(--muted)}
+.jv-listening .jv-dot,.jv-speaking .jv-dot,.jv-thinking .jv-dot{animation:jv-blink 1.1s ease-in-out infinite}
+.jv-acting .jv-status{color:var(--acc)}
+.jv-target{font:500 12px/1 var(--mono);color:var(--muted);max-width:52ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-live{min-height:1.6em;max-width:min(56ch,90%);margin:0;text-align:center;font-size:17px;line-height:1.45;color:var(--ink)}
+.jv-mode-pills{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:640px}
+.jv-vis-pill{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:2px;border:1px solid var(--faint);background:transparent;color:var(--ink);
+  font:600 13px/1 var(--label);letter-spacing:.2em;text-transform:uppercase;cursor:pointer;transition:background .16s,border-color .16s,color .16s}
+.jv-vis-pill:hover:not(:disabled){border-color:var(--br);background:var(--hair)}
+.jv-vis-pill.jv-on{border-color:var(--acc);color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,transparent)}
+.jv-vis-pill:disabled{opacity:.4;cursor:default}
 
-.jv-hot .jv-track::before{background:linear-gradient(90deg,#ff9a3d,#ffcf6b);box-shadow:0 0 10px #ffb13d}
-.jv-mini{display:flex;flex-direction:column;gap:3px;width:42px}
-.jv-mini i{font:600 9px/1 "Cascadia Mono",Consolas,monospace;font-style:normal;letter-spacing:.12em;color:var(--muted)}
-.jv-mini b{position:relative;height:4px;border-radius:2px;background:color-mix(in srgb,var(--acc) 14%,transparent);overflow:hidden}
-.jv-mini b::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc);box-shadow:0 0 6px var(--acc);transition:width .8s ease}
-.jv-hot.jv-mini b::before{background:#ffb13d}
-@keyframes jv-fade{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
-.jv-folded{padding:10px 14px}
-.jv-folded:hover{box-shadow:0 10px 40px rgba(0,0,0,.45),0 0 0 1px color-mix(in srgb,var(--acc) 40%,transparent)}
-.r1{animation:jv-rot 120s linear infinite}
-.r2{animation:jv-rot 40s linear infinite reverse}
-.r3{animation:jv-rot 70s linear infinite}
-.r4{animation:jv-rot 22s linear infinite reverse}
-.r5{animation:jv-rot 30s linear infinite}
-.jv-spin{opacity:0;transition:opacity .3s}
-.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.1s linear infinite}
-.jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
-.jv-idle .jv-rings{opacity:.12}
-.jv-rings{transition:opacity .4s;opacity:.22}
-.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
-.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
-.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-.jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
-.jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}
-.jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:16px/1 inherit}
+/* Learn mode (same controls, new skin) */
+.jv-learn,.jv-learn-form{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px}
+.jv-learn [role=status]{cursor:default}
+.jv-learn-form label{font:600 13px/1 var(--label);letter-spacing:.2em;text-transform:uppercase;color:var(--ink)}
+.jv-learn-form input{width:min(32ch,60vw);height:38px;padding:0 12px;border:1px solid var(--faint);border-radius:2px;background:rgba(242,238,230,.03);color:var(--ink);font:inherit;font-size:14px}
+.jv-learn-form input::placeholder{color:var(--muted)}
+.jv-learn-form input:focus-visible{border-color:var(--acc);outline-offset:0}
+.jv-learn-form .jv-learn-close{width:38px;height:38px}
+.jv-learn-dot{width:7px;height:7px;background:var(--acc);transform:rotate(45deg);animation:jv-blink 1.6s ease-in-out infinite}
+.jv-vis-pill.jv-learn-paused{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
+.jv-learn-paused .jv-learn-dot{background:var(--warn);animation:none}
+.jv-vis-pill.jv-learn-quiet{border-color:transparent;color:var(--muted)}
+.jv-vis-pill.jv-learn-quiet:hover{color:var(--ink);border-color:var(--faint)}
+.jv-map{flex-direction:column;gap:10px;flex-basis:100%}
+.jv-seg{display:inline-flex;border:1px solid var(--faint);border-radius:2px;overflow:hidden}
+.jv-seg button{height:36px;border:0;background:transparent;color:var(--muted);padding:0 14px;cursor:pointer;font:600 12.5px/1 var(--label);letter-spacing:.18em;text-transform:uppercase;transition:background .16s,color .16s}
+.jv-seg button+button{border-left:1px solid var(--faint)}
+.jv-seg button:hover{color:var(--ink)}
+.jv-seg button[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 14%,transparent);color:var(--acc)}
+.jv-seg button:focus-visible{outline-offset:-2px}
+.jv-map .jv-learn-form input{width:min(26ch,52vw)}
+.jv-map-note{font-size:13.5px;line-height:1.45;color:var(--ink);max-width:46ch;text-align:center}
+.jv-map-note b{color:var(--acc);font-weight:600}
+.jv-map-hint{margin:0;min-height:1.3em;font-size:13px;color:var(--muted);text-align:center}
+.jv-map-chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:560px}
+.jv-map-chips li{padding:5px 9px;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);border-radius:2px;font-size:12.5px;line-height:1;color:var(--ink)}
+.jv-map-chips .jv-map-task{border-style:dashed;color:var(--muted)}
+
+/* ---- Mission ---- */
+.jv-mission-body{display:flex;flex-direction:column;overflow-y:auto!important;scrollbar-width:thin;padding-right:4px}
+.jv-pulse{flex:none;width:6px;height:6px;background:var(--muted);transform:rotate(45deg)}
+.jv-pulse-on{background:var(--acc);animation:jv-blink 1.1s ease-in-out infinite}
+.jv-mission .jv-sum{color:var(--ink)}
+.jv-ask{display:grid;grid-template-columns:18px 1fr;gap:12px;margin-bottom:16px;padding:14px;border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 8%,transparent);color:var(--warn);animation:jv-in .3s var(--ease)}
+.jv-ask b{display:block;font:700 14px/1.2 var(--label);letter-spacing:.2em;text-transform:uppercase}
+.jv-ask p{margin:6px 0 12px;color:var(--ink);font-size:13.5px;line-height:1.45}
+.jv-ask code{font:12px/1.4 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.jv-ask-btns{display:flex;gap:8px}
+.jv-go-btn,.jv-no-btn{height:34px;padding:0 14px;border-radius:2px;cursor:pointer;font:600 12.5px/1 var(--label);letter-spacing:.18em;text-transform:uppercase;transition:background .16s,border-color .16s}
+.jv-go-btn{border:1px solid var(--warn);background:var(--warn);color:#170902}
+.jv-go-btn:hover{background:color-mix(in srgb,var(--warn) 85%,#fff)}
+.jv-no-btn{border:1px solid var(--faint);background:transparent;color:var(--ink)}
+.jv-no-btn:hover{border-color:var(--br)}
+.jv-obj{animation:jv-in .3s var(--ease)}
+.jv-obj-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.jv-obj-top time{font-size:11.5px;color:var(--muted)}
+.jv-tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border:1px solid currentColor;border-radius:2px;font:600 11.5px/1 var(--label);letter-spacing:.18em;text-transform:uppercase}
+.jv-tag-live{color:var(--acc)}
+.jv-tag-done{color:var(--ok)}
+.jv-tag-stopped{color:var(--muted)}
+.jv-obj-ask{margin:10px 0 12px;font-size:16px;line-height:1.4;font-weight:500;color:var(--ink);overflow-wrap:anywhere}
+.jv-steps{list-style:none;margin:0;padding:0 0 0 2px;display:flex;flex-direction:column}
+.jv-step{position:relative;display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:8px;padding:7px 0;font-size:13.5px;animation:jv-in .28s var(--ease)}
+.jv-step+.jv-step::before{content:"";position:absolute;left:8px;top:-7px;height:14px;width:1px;background:var(--faint)}
+.jv-step-icon{display:grid;place-items:center;width:18px;height:18px}
+.jv-step small{font:600 11px/1 var(--label);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.jv-step-run{color:var(--ink)}
+.jv-step-run .jv-step-icon{color:var(--acc);animation:jv-rot 1.4s linear infinite}
+.jv-step-run small{color:var(--acc)}
+.jv-step-done .jv-step-icon{color:var(--ok)}
+.jv-step-fail .jv-step-icon,.jv-step-fail small{color:var(--danger)}
+.jv-step-stop{color:var(--muted)}
+.jv-activity{margin:14px 0 0;padding:10px 12px;border:1px solid color-mix(in srgb,var(--acc) 35%,transparent);font-size:13px;line-height:1.5;color:var(--ink)}
+.jv-feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.jv-feed li{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:8px 0;border-bottom:1px solid var(--hair)}
+.jv-feed li:last-child{border-bottom:0}
+.jv-feed b{font:600 13.5px/1.3 var(--label);letter-spacing:.06em;color:var(--ink)}
+.jv-feed time{font-size:11px;color:var(--muted)}
+.jv-feed span{grid-column:1/-1;font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Self test and Hunt */
+.jv-checks{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;max-height:190px;overflow-y:auto;scrollbar-width:thin}
+.jv-checks li{display:flex;gap:7px;align-items:center;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jv-checks li span{flex:none;width:14px;height:14px;display:grid;place-items:center;color:#07110a;background:var(--ok)}
+.jv-checks li.bad{color:var(--ink)}
+.jv-checks li.bad span{background:var(--danger);color:#fff}
+.jv-test-passed{color:var(--ok)}
+.jv-test-failed{color:var(--danger)}
+.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.jv-sev{font:600 11px/1 var(--label);letter-spacing:.12em;text-transform:uppercase;padding:4px 7px;border:1px solid currentColor;border-radius:2px;white-space:nowrap}
+.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin}
+.jv-find{display:grid;grid-template-columns:8px 1fr auto;align-items:center;gap:8px;font-size:12.5px}
+.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-find-target{color:var(--muted);font:11px/1.4 var(--mono);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-sev-dot{width:7px;height:7px;background:currentColor;transform:rotate(45deg)}
+.jv-sev-critical{color:#ff3b3b}.jv-sev-high{color:#ff6b3d}.jv-sev-medium{color:#ffb13d}.jv-sev-low{color:#ffe14d}.jv-sev-info{color:#a9b8c2}
+
+/* ---- command line ---- */
+.jv-bar{display:flex;gap:10px;align-items:center;width:min(820px,calc(100% - 56px));margin:14px auto 22px;padding:7px;--b:var(--br);
+  background:
+    linear-gradient(var(--b),var(--b)) top left/12px 1px no-repeat,linear-gradient(var(--b),var(--b)) top left/1px 12px no-repeat,
+    linear-gradient(var(--b),var(--b)) top right/12px 1px no-repeat,linear-gradient(var(--b),var(--b)) top right/1px 12px no-repeat,
+    linear-gradient(var(--b),var(--b)) bottom left/12px 1px no-repeat,linear-gradient(var(--b),var(--b)) bottom left/1px 12px no-repeat,
+    linear-gradient(var(--b),var(--b)) bottom right/12px 1px no-repeat,linear-gradient(var(--b),var(--b)) bottom right/1px 12px no-repeat,
+    rgba(242,238,230,.03);border-bottom:1px solid var(--hair)}
+.jv-bar:focus-within{--b:var(--acc)}
+.jv-bar input{flex:1;min-width:0;height:42px;padding:0 6px;border:0;background:transparent;color:var(--ink);font:16px/1 inherit}
 .jv-bar input::placeholder{color:var(--muted)}
 .jv-bar input:focus-visible{outline:none}
-.jv-bar:focus-within{border-color:var(--acc)}
-.jv-mic{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
-.jv-mic.on{background:var(--acc);color:#001018;border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
-.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#061118;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
-.jv-drawer-head{display:flex;justify-content:space-between;align-items:center}
-.jv-actions{width:min(520px,100%)}
-.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
-.jv-actions li div{display:flex;justify-content:space-between;gap:8px}
-.jv-actions b{color:var(--acc);font-weight:600}
-.jv-actions time{font-size:12px}
-.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
-.jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
+.jv-kbd{flex:none;padding:3px 6px;border:1px solid var(--faint);border-radius:2px;font:11px/1 var(--mono);color:var(--muted)}
+.jv-mic{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:2px;border:1px solid var(--faint);background:transparent;color:var(--muted);cursor:pointer;transition:all .16s}
+.jv-mic:hover{color:var(--ink);border-color:var(--br)}
+.jv-mic.on{background:var(--acc);color:#120d04;border-color:var(--acc)}
+.jv-send{width:42px;height:42px}
+.jv-send:not(:disabled){color:var(--acc);border-color:color-mix(in srgb,var(--acc) 50%,transparent)}
+
+/* ---- drawers, scrims, dialogs ---- */
+.jv-scrim{position:fixed;inset:0;background:rgba(3,3,4,.62);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
+.jv-drawer{width:min(400px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:22px 24px;background:#0b0c0e;border-left:1px solid var(--faint);box-shadow:-24px 0 48px -12px rgba(0,0,0,.7);animation:jv-slide .28s var(--ease)}
+.jv-drawer-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--hair)}
+.jv-drawer h2{font-size:15px}
 .jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
-.jv-drawer legend{margin-bottom:8px}
-.jv-drawer output{float:right;color:var(--text)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#0a1a22;color:var(--text);font-size:15px}
-.jv-drawer input[type=range]{accent-color:var(--acc);height:28px}
-.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:44px;color:var(--text)!important}
-.jv-check input{width:20px;height:20px;accent-color:var(--acc)}
-.jv-swatches{display:flex;gap:12px}
-.jv-swatches button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
-.jv-swatches button.on{border-color:#fff}
-.jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
-.jv-reset:hover{color:var(--text);border-color:var(--acc)}
-.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(0,0,0,.6)}
-.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--text)}
-.jv-tour h2{margin:0;font:600 15px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
+.jv-drawer legend{margin-bottom:8px;font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--ink)}
+.jv-drawer output{float:right;color:var(--ink);font-family:var(--mono);font-size:12.5px}
+.jv-drawer select,.jv-drawer label>input:not([type]){height:40px;padding:0 10px;border:1px solid var(--faint);border-radius:2px;background:#111215;color:var(--ink);font-size:14.5px}
+.jv-drawer select:hover,.jv-drawer label>input:not([type]):hover{border-color:var(--br)}
+.jv-drawer input[type=range]{height:26px}
+.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:40px;color:var(--ink)!important}
+.jv-check input{width:18px;height:18px}
+.jv-swatches{display:flex;gap:10px;flex-wrap:wrap}
+.jv-swatches button{width:34px;height:34px;border-radius:2px;border:1px solid var(--faint);background:var(--sw);cursor:pointer;outline-offset:3px}
+.jv-swatches button.on{box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--ink)}
+.jv-reset{height:40px;border:1px solid var(--faint);border-radius:2px;background:transparent;color:var(--muted);cursor:pointer;font:inherit;font-size:13.5px;transition:color .16s,border-color .16s}
+.jv-reset:hover{color:var(--ink);border-color:var(--br)}
+.jv-go{border-color:var(--acc)!important;color:var(--ink)!important;background:color-mix(in srgb,var(--acc) 14%,transparent)!important}
+.jv-go:disabled{opacity:.4;cursor:default}
+.jv-brain-box{gap:10px!important;padding:14px!important;border:1px solid var(--faint)!important}
+.jv-brain-box legend{padding:0 4px}
+.jv-row-btns{display:flex;flex-wrap:wrap;gap:8px}
+.jv-row-btns .jv-reset{flex:1 1 110px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;font-size:12.5px}
+.jv-keys-list,.jv-task-map{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
+.jv-key-row,.jv-tmap-card{display:flex;flex-direction:column;gap:5px;padding:9px;border:1px solid var(--faint);font-size:12.5px}
+.jv-key-top,.jv-tmap-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.jv-key-top span{display:flex;align-items:center;gap:6px}
+.jv-key-top b,.jv-tmap-head b{color:var(--ink);font-weight:600}
+.jv-key-top em,.jv-tmap-head em{font:600 10.5px/1 var(--label);font-style:normal;letter-spacing:.12em;padding:2px 5px;border:1px solid var(--acc);color:var(--acc);text-transform:uppercase;white-space:nowrap}
+.jv-key-top small{color:var(--muted)}
+.jv-key-top a{color:var(--acc);font-size:12px;text-decoration:none;text-underline-offset:3px}
+.jv-key-top a:hover{text-decoration:underline}
+.jv-kdot{width:6px;height:6px;background:var(--muted);transform:rotate(45deg);display:inline-block}
+.jv-kdot.ok{background:var(--ok)}
+.jv-kdot.bad{background:var(--danger)}
+.jv-key-in{display:flex;gap:6px}
+.jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--faint);border-radius:2px;background:#111215;color:var(--ink);font-size:12.5px}
+.jv-key-err{color:#ff8f86;font-size:12px;overflow-wrap:anywhere}
+.jv-tmap-goal{color:var(--muted);font-size:11px}
+.jv-tmap-tiers{display:flex;flex-direction:column;gap:3px;margin-top:2px}
+.jv-tmap-row{display:grid;grid-template-columns:52px 1fr auto;align-items:center;gap:6px}
+.jv-tmap-tier{color:var(--acc);font:600 10.5px/1 var(--label);letter-spacing:.12em;text-transform:uppercase}
+.jv-tmap-row code{font:11px var(--mono);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-tmap-row small{color:var(--muted);font-size:11px;white-space:nowrap}
+.jv-pair code{user-select:all;word-break:break-all;color:var(--acc);font-family:var(--mono)}
+.jv-actions{width:min(540px,100%)}
+.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:12px 0;border-bottom:1px solid var(--hair);font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.jv-actions li div{display:flex;justify-content:space-between;gap:8px}
+.jv-actions b{font:600 14px/1.3 var(--label);letter-spacing:.06em;color:var(--ink)}
+.jv-actions time{font-size:11.5px}
+.jv-actions code{font:12px/1.45 var(--mono);color:var(--ink)}
+
+/* the month dialog */
+.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(3,3,4,.72)}
+.jv-support{width:min(760px,calc(100% - 32px));max-height:calc(100% - 32px);overflow-y:auto;gap:12px;padding:22px 26px;color:var(--ink);text-align:center;background-color:#0b0c0e}
+.jv-support-top{display:flex;justify-content:flex-end}
+.jv-support-foot{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
+.jv-support-foot a{color:var(--acc)}
+.jv-later{background:none;border:none;color:var(--muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer;font:inherit}
+.jv-later:hover{color:var(--ink)}
+.jv-wrapped{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.jv-wrapped div{padding:14px;border:1px solid var(--faint);opacity:0;transform:translateY(10px);animation:jv-rise .5s var(--ease) forwards}
+.jv-wrapped div:nth-child(2){animation-delay:.15s}.jv-wrapped div:nth-child(3){animation-delay:.3s}
+.jv-wrapped big{display:block;font:700 40px/1.05 var(--label);font-variant-numeric:tabular-nums;color:var(--acc)}
+.jv-wrapped small{color:var(--muted);font-size:12.5px}
+.jv-support .jv-punch{margin:8px 0 2px;font:700 26px/1.2 var(--label);letter-spacing:.06em;text-transform:uppercase;color:var(--ink)}
+.jv-cuppa{display:inline-block;min-width:3.4em;color:var(--acc)}
+@keyframes jv-rise{to{opacity:1;transform:none}}
+
+/* the guided tour (EdithTour) */
+.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--ink);background-color:#0b0c0e}
+.jv-tour h2{margin:0;font:700 18px/1.2 var(--label);letter-spacing:.2em;text-transform:uppercase;color:var(--ink)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
-.jv-tour b{color:var(--text)}
-.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-tour b{color:var(--ink)}
+.jv-tour kbd{padding:1px 6px;border:1px solid var(--faint);border-radius:2px;font:12px var(--mono)}
 .jv-tour-dots{display:flex;gap:6px}
-.jv-tour-dots span{width:24px;height:4px;border-radius:2px;background:var(--line)}
+.jv-tour-dots span{width:22px;height:3px;background:var(--faint)}
 .jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 50%,transparent)}
 .jv-tour-dots .on{background:var(--acc)}
-.jv-tour-count{color:var(--muted);font-size:12px;letter-spacing:.08em}
+.jv-tour-count{color:var(--muted);font:12px var(--mono)}
 .jv-tour-foot{display:flex;gap:10px;margin-top:8px}
 .jv-tour-foot span{flex:1}
 .jv-tour .jv-reset{padding:0 18px}
-.jv-go{border-color:var(--acc)!important;color:var(--text)!important;background:color-mix(in srgb,var(--acc) 18%,transparent)!important}
-.jv-go:disabled{opacity:.4;cursor:default}
 .jv-skills{margin:0;display:flex;flex-direction:column;gap:8px}
 .jv-skills div{display:grid;grid-template-columns:130px 1fr;gap:12px}
-.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.jv-skills dt{color:var(--acc);font:600 13px/1.5 var(--label);letter-spacing:.12em;text-transform:uppercase}
 .jv-skills dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
-.jv-skills small{display:block;color:var(--text);font-size:13px}
+.jv-skills small{display:block;color:var(--ink);font-size:13px}
 .jv-voice{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
-.jv-voice li.next{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 16px color-mix(in srgb,var(--acc) 35%,transparent)}
-.jv-voice li.ok .jv-icon{color:#4ade80}
-.jv-voice-line{flex:1;min-width:0;color:var(--text)}
+.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--faint)}
+.jv-voice li.next{border-color:color-mix(in srgb,var(--acc) 55%,transparent)}
+.jv-voice li.rec{border-color:var(--acc)}
+.jv-voice li.ok .jv-icon{color:var(--ok)}
+.jv-voice-line{flex:1;min-width:0;color:var(--ink)}
 .jv-voice-rec{width:100%;color:var(--acc);animation:jv-blink 1s infinite}
 .jv-voice-actions{display:flex;gap:10px}
-.jv-voice-status{min-height:1.5em;color:var(--text)!important}
-.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.jv-voice-status{min-height:1.5em;color:var(--ink)!important}
+
+/* ---- vision mode ---- */
+.jv-vision-full{background:transparent}
+.jv-vision-full .jv-lens{display:none}
+.jv-vision-full .jv-stage{pointer-events:none}
+.jv-vision-full .jv-stage>*{pointer-events:auto}
+.jv-vision-full .jv-core,.jv-vision-full .jv-col,.jv-vision-full .jv-live,.jv-vision-full .jv-sub{visibility:hidden}
+.jv-vision-full .jv-center{justify-content:flex-end;padding-bottom:6px}
+.jv-vision-full .jv-status{background:rgba(0,0,0,.6);padding:8px 14px}
+.jv-vision-mini>:not(.jv-vis){display:none!important}
+.jv-captions{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:2;width:min(760px,86vw);display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;text-align:center}
+.jv-cap{margin:0;padding:8px 14px;background:rgba(0,0,0,.66);color:#fff;font-size:17px;line-height:1.4;max-height:5.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
+.jv-cap-user{font-size:14px;color:rgba(255,255,255,.78)}
+
 @keyframes jv-rot{to{transform:rotate(360deg)}}
 @keyframes jv-blink{50%{opacity:.35}}
 @keyframes jv-fade{from{opacity:0}}
-@keyframes jv-slide{from{transform:translateX(30px);opacity:0}}
-@media (max-width:1023px){
-  .jv-stage{flex-direction:column;padding:0 16px;gap:8px}
-  .jv-right{display:none}
-  .jv-log{position:static;order:2;width:100%;max-height:28vh}
-  .jv-core{width:min(70vw,46vh)}
+@keyframes jv-slide{from{transform:translateX(24px);opacity:0}}
+
+/* ---- smaller screens ---- */
+@media (max-width:1279px){
+  .jv-stage{grid-template-columns:minmax(240px,290px) minmax(0,1fr) minmax(280px,330px);gap:20px;padding:6px 20px 0}
+  .jv-top{padding:18px 20px 12px}
   .jv-clock{display:none}
 }
-@media (prefers-reduced-motion:reduce){
-  .jv-rings g,.jv-dots,.jv-dot{animation:none!important}
-  .jv-scrim,.jv-drawer{animation:none}
+@media (max-width:1023px){
+  .jv{overflow-y:auto;display:block}
+  .jv-stage{display:flex;flex-direction:column;gap:14px;padding:4px 16px 0}
+  .jv-center{order:1}
+  .jv-col-r{order:2;overflow:visible}
+  .jv-col-l{order:3}
+  .jv-col-l .jv-sys{display:none}
+  .jv-col-l .jv-log{max-height:40vh}
+  .jv-core{width:min(68vw,44vh)}
+  .jv-bar{position:sticky;bottom:0;margin:14px auto 12px;background-color:#0b0c0e}
+  .jv-lens{position:fixed}
 }
-/* ---- Optic White: EDITH's own world. Near-black blue glass, white hairline
-   structure, cyan only for what is live. Labels in Chakra Petch; monospace only
-   for numbers. These rules come last so they win over the base styles above. ---- */
-@font-face{font-family:"Chakra Petch";src:url(/fonts/ChakraPetch-Medium.ttf) format("truetype");font-weight:500;font-display:swap}
-@font-face{font-family:"Chakra Petch";src:url(/fonts/ChakraPetch-SemiBold.ttf) format("truetype");font-weight:600;font-display:swap}
-.jv{--bg:#04070b;--ink:#eaf4ff;--panel:rgba(8,15,23,.66);--line:color-mix(in srgb,var(--ink) 14%,transparent);
-  --text:#eef5ff;--muted:#93a8bd;--warn:#ffb547;--label:"Chakra Petch","Segoe UI Variable","Segoe UI",sans-serif;
-  background:radial-gradient(ellipse 70% 62% at 50% 42%,#0c1b28 0%,var(--bg) 62%,#010204 100%);caret-color:var(--acc);
-  scrollbar-color:var(--line) transparent}
-.jv ::selection{background:color-mix(in srgb,var(--acc) 35%,transparent);color:#fff}
-.jv-grid{background-image:linear-gradient(color-mix(in srgb,var(--ink) 4%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--ink) 4%,transparent) 1px,transparent 1px);background-size:64px 64px}
-.jv-brand{font:600 21px/1 var(--label);letter-spacing:.56em;color:var(--ink);text-shadow:0 0 22px color-mix(in srgb,var(--acc) 30%,transparent)}
-.jv-sub{font:500 11px/1 var(--label);letter-spacing:.26em;color:var(--muted)}
-.jv-credit{font:500 11px/1 var(--label);letter-spacing:.16em;opacity:1}
-.jv-clock span{font-variant-numeric:tabular-nums;color:var(--ink)}
-.jv-clock small{font:500 11px/1 var(--label);letter-spacing:.22em}
-.jv-icon,.jv-reset,.jv-mic{border-radius:4px}
-.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 8%,transparent);border-color:color-mix(in srgb,var(--ink) 45%,transparent)}
-.jv-icon-on{color:#021018;background:var(--acc);border-color:var(--acc)}
-.jv-panel{border-radius:3px;background:linear-gradient(180deg,color-mix(in srgb,var(--ink) 4%,transparent),transparent 40%),var(--panel);
-  box-shadow:0 22px 50px -24px rgba(0,0,0,.85),inset 0 1px 0 color-mix(in srgb,var(--ink) 9%,transparent)}
-.jv-panel::before,.jv-panel::after{width:10px;height:10px;border-color:var(--ink);opacity:.75}
-.jv-panel::before{border-width:1.5px 0 0 1.5px;border-top-left-radius:0}
-.jv-panel::after{border-width:0 1.5px 1.5px 0;border-bottom-right-radius:0}
-.jv-panel h2,.jv-drawer h2,.jv-tour h2{font:600 11px/1 var(--label);letter-spacing:.28em;color:color-mix(in srgb,var(--ink) 86%,transparent)}
-.jv-tour h2{font-size:14px}
-.jv-fold{color:var(--ink)}
-.jv-fold:hover .jv-chev{color:var(--ink)}
-.jv-line b,.jv-sys dt,.jv-meter span,.jv-mini i,.jv-ring span,.jv-feed b,.jv-skills dt,.jv-sev{font-family:var(--label);font-weight:600}
-.jv-line b{letter-spacing:.22em}
-.jv-edith b{color:var(--acc)}
-.jv-system{color:#ffd28a}
-.jv-meter b,.jv-ring b,.jv-feed time,.jv-find-target{font-variant-numeric:tabular-nums}
-.jv-feed b{color:var(--ink);letter-spacing:.14em}
-.jv-feed li:first-child{border-left-color:var(--acc)}
-.jv-activity{border:1px solid color-mix(in srgb,var(--acc) 30%,transparent);border-radius:3px;background:color-mix(in srgb,var(--acc) 7%,transparent)}
-.jv-track,.jv-track::before,.jv-mini b,.jv-mini b::before{border-radius:1px}
-.jv-track::before{background:var(--acc);box-shadow:none}
-.jv-mini b::before{box-shadow:none}
-.jv-hot .jv-track::before,.jv-hot.jv-mini b::before{background:var(--warn);box-shadow:none}
-.jv-hot b{color:var(--warn)}
-.jv-ring .fg{filter:none}
-.jv-ring.jv-hot .fg{stroke:var(--warn);filter:none}
-.jv-track svg{filter:none}
-.jv-rings{stroke:var(--ink);filter:none;opacity:.16}
-.jv-rings .r2,.jv-rings .r5,.jv-spin{stroke:var(--acc)}
-.jv-idle .jv-rings{opacity:.08}
-.jv-core{transition:opacity .6s cubic-bezier(.16,1,.3,1)}
-.jv-status{font:600 12px/1 var(--label);letter-spacing:.42em;color:var(--ink)}
-.jv-dot{background:var(--acc);box-shadow:0 0 8px color-mix(in srgb,var(--acc) 70%,transparent)}
-.jv-idle .jv-dot{background:var(--muted);box-shadow:none}
-.jv-vis-pill{border-radius:3px;border-color:color-mix(in srgb,var(--ink) 40%,transparent);background:rgba(4,8,12,.6);color:var(--ink);
-  font:600 12px/1 var(--label);letter-spacing:.22em;padding:11px 18px;transition:background .2s,border-color .2s}
-.jv-vis-pill:hover{background:color-mix(in srgb,var(--ink) 8%,transparent);border-color:color-mix(in srgb,var(--ink) 70%,transparent);box-shadow:none}
-.jv-vis-pill.jv-on{background:color-mix(in srgb,var(--acc) 16%,transparent);border-color:var(--acc);box-shadow:none;color:#fff}
-.jv-learn,.jv-learn-form{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px}
-.jv-learn [role=status]{cursor:default}
-.jv{--danger:#ff4d5e}
-.jv-kill{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-radius:3px;cursor:pointer;
-  border:1px solid color-mix(in srgb,var(--danger) 55%,transparent);background:rgba(4,8,12,.6);color:var(--danger);
-  font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;transition:background .2s,border-color .2s,color .2s}
-.jv-kill:hover{background:color-mix(in srgb,var(--danger) 14%,transparent);border-color:var(--danger)}
-.jv-kill:focus-visible{outline:2px solid var(--danger);outline-offset:2px}
-.jv-kill-armed{background:var(--danger);border-color:var(--danger);color:#14040a;animation:jv-kill-pulse 1.8s ease-in-out infinite}
-.jv-kill-armed:hover{background:color-mix(in srgb,var(--danger) 85%,#fff)}
-@keyframes jv-kill-pulse{50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--danger) 22%,transparent)}}
-.jv-int{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-radius:3px;cursor:pointer;
-  border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:rgba(4,8,12,.6);color:var(--ink);
-  font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;transition:background .2s,border-color .2s,color .2s}
-.jv-int:hover{background:color-mix(in srgb,var(--warn) 12%,transparent);border-color:var(--warn)}
-.jv-int:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
-.jv-int-live{border-color:var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
-.jv-kill-stale{border-style:dashed;color:var(--warn);border-color:color-mix(in srgb,var(--warn) 60%,transparent)}
-.jv-kill[aria-busy=true]{cursor:progress;opacity:.85}
-@media (prefers-reduced-motion:reduce){.jv-kill-armed{animation:none}}
-/* Phones: Stop all keeps its place; the top bar's Vision icon repeats the Vision pill. */
-@media (max-width:560px){.jv-kill,.jv-int{padding:0 13px}.jv-kill span,.jv-int span{display:none}
-  .jv-top{padding:14px 16px}.jv-top-right{gap:8px}.jv-top-vision{display:none}}
-.jv-learn .jv-vis-pill:disabled{opacity:.45;cursor:default}
-.jv-learn-form label{font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--ink)}
-.jv-learn-form input{width:min(34ch,60vw);padding:10px 12px;border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);border-radius:3px;
-  background:rgba(4,8,12,.6);color:#fff;font-family:inherit;font-size:14px;line-height:1.2}
-.jv-learn-form input::placeholder{color:var(--muted)}
-.jv-learn-form input:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-color:var(--acc)}
-.jv-learn-form .jv-learn-close{width:38px;height:38px;border-radius:3px}
-.jv-learn-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);animation:jv-learn-pulse 1.6s ease-in-out infinite}
-.jv-vis-pill.jv-learn-paused{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent)}
-.jv-learn-paused .jv-learn-dot{background:var(--warn);animation:none}
-.jv-vis-pill.jv-learn-quiet{border-color:transparent;background:transparent;color:var(--muted)}
-.jv-vis-pill.jv-learn-quiet:hover{color:var(--ink);border-color:color-mix(in srgb,var(--ink) 40%,transparent)}
-@keyframes jv-learn-pulse{50%{opacity:.3}}
-.jv-map{flex-direction:column;gap:10px;flex-basis:100%} /* its own row: the pills beside it keep their height */
-.jv-seg{display:inline-flex;border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);border-radius:3px;overflow:hidden;background:rgba(4,8,12,.6)}
-.jv-seg button{border:0;background:transparent;color:var(--muted);padding:11px 14px;cursor:pointer;
-  font:600 12px/1 var(--label);letter-spacing:.18em;text-transform:uppercase;transition:background .2s,color .2s}
-.jv-seg button+button{border-left:1px solid color-mix(in srgb,var(--ink) 25%,transparent)}
-.jv-seg button:hover{color:var(--ink)}
-.jv-seg button[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 18%,transparent);color:#fff}
-.jv-seg button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-.jv-map .jv-learn-form input{width:min(26ch,52vw)}
-.jv-map-note{font-size:13px;line-height:1.4;color:var(--ink);max-width:46ch;text-align:center}
-.jv-map-note b{color:#fff;font-weight:600}
-.jv-map-hint{margin:0;min-height:1.3em;font-size:13px;line-height:1.3;color:var(--muted);text-align:center}
-.jv-map-chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:560px}
-.jv-map-chips li{padding:6px 10px;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);border-radius:3px;
-  font-size:12px;line-height:1;color:var(--ink);background:color-mix(in srgb,var(--acc) 7%,transparent)}
-.jv-map-chips .jv-map-task{border-style:dashed;color:var(--muted)}
-@media (prefers-reduced-motion:reduce){.jv-learn-dot{animation:none}}
-.jv-bar{border-radius:4px;background:var(--panel)}
-.jv-mic.on{color:#021018;box-shadow:none}
-.jv-drawer{background:#060c13}
-.jv-drawer select,.jv-drawer label>input:not([type]){background:#0a141d;border-radius:3px}
-.jv-swatches button{box-shadow:none;border-radius:50%}
-.jv-swatches button.on{border-color:var(--ink)}
-.jv-go{background:color-mix(in srgb,var(--acc) 14%,transparent)!important}
-.jv-wrapped div{border-radius:3px}
-.jv-wrapped big{background:none;-webkit-background-clip:border-box;background-clip:border-box;color:var(--ink);font-family:var(--label);font-variant-numeric:tabular-nums}
-.jv-look-humanoid{background:#020407;--panel:rgba(6,12,18,.4)}
-.jv-voice li,.jv-actions li{border-radius:3px}
-
+@media (max-width:560px){
+  .jv-top{padding:14px 14px 10px;gap:10px}
+  .jv-brand{font-size:18px;letter-spacing:.3em}
+  .jv-sep{display:none}
+  .jv-sub{flex-wrap:wrap;row-gap:5px}
+  .jv-kill,.jv-int{padding:0 11px}
+  .jv-kill span,.jv-int span{display:none}
+  .jv-tools{padding-left:6px}
+  .jv-top-vision{display:none}
+  .jv-kbd{display:none}
+  .jv-bar{width:calc(100% - 24px)}
+  .jv-wrapped{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  .jv-splash{display:none}
+  .jv *,.jv *::before{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
 `;
