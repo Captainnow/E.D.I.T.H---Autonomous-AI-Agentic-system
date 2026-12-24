@@ -1,4 +1,12 @@
+import pytest
+
 from edith.server import self_dev
+
+
+@pytest.fixture(autouse=True)
+def _tools_installed(monkeypatch):
+    # These tests act as a PC with Git, Claude Code and OmniRoute (see test_self_dev_ready.py).
+    monkeypatch.setattr(self_dev, "missing_tools", lambda: [])
 
 
 def test_protected_files_are_refused():

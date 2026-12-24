@@ -4,6 +4,12 @@ from edith.server import edith_brain, self_dev
 
 
 @pytest.fixture(autouse=True)
+def _tools_installed(monkeypatch):
+    # These tests act as a PC with Git, Claude Code and OmniRoute (see test_self_dev_ready.py).
+    monkeypatch.setattr(self_dev, "missing_tools", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _self_dev_on(monkeypatch):
     # Self-dev is opt-in; these tests exercise it switched on.
     monkeypatch.setenv("EDITH_SELF_DEV", "1")

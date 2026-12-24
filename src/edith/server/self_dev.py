@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -30,11 +32,66 @@ HOME = get_config_dir() / "self-dev"
 PLANNER = os.environ.get("EDITH_DEV_PLANNER", "nvidia/moonshotai/kimi-k3.1-pro")
 CODER = os.environ.get("EDITH_DEV_CODER", "nvidia/minimaxai/minimax-m3.1-flash")
 OMNIROUTE = os.environ.get("EDITH_DEV_GATEWAY", "http://127.0.0.1:20128")
-# The real binary, not the npm .cmd shim: a request passed through cmd.exe could inject.
-CLAUDE = os.environ.get("EDITH_DEV_CLAUDE") or str(
-    Path(os.environ.get("APPDATA", ""))
-    / "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
-)
+
+
+def claude_exe() -> str:
+    """Claude Code's real binary ("" if not installed): where the native installer puts
+    it, then npm's place. Never the npm .cmd shim: a request passed through cmd.exe
+    could inject commands."""
+    if own := os.environ.get("EDITH_DEV_CLAUDE"):
+        return own
+    for p in (
+        Path.home() / ".local" / "bin" / "claude.exe",
+        Path(os.environ.get("APPDATA", ""))
+        / "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    ):
+        if p.is_file():
+            return str(p)
+    found = shutil.which("claude.exe") or ""  # e.g. a newer npm install on the PATH
+    return found if found.lower().endswith(".exe") else ""
+
+
+def _gateway_up() -> bool:
+    from urllib.parse import urlparse
+
+    u = urlparse(OMNIROUTE)
+    try:
+        socket.create_connection(
+            (u.hostname or "127.0.0.1", u.port or 80), timeout=0.5
+        ).close()
+        return True
+    except OSError:
+        return False
+
+
+def missing_tools() -> list[str]:
+    """What this PC still needs before self-dev can run, as plain install steps."""
+    need = []
+    if not shutil.which("git"):
+        need.append("Git (install it from git-scm.com)")
+    if not claude_exe():
+        need.append(
+            "Claude Code (in PowerShell: irm https://claude.ai/install.ps1 | iex)"
+        )
+    if not _gateway_up():
+        need.append(
+            f"OmniRoute running at {OMNIROUTE} (npm install -g omniroute, then start "
+            "it and add your NVIDIA key in its dashboard)"
+        )
+    return need
+
+
+def _not_ready() -> str:
+    need = missing_tools()
+    if not need:
+        return ""
+    return (
+        "I can't change my own code on this PC yet. It still needs: "
+        + "; ".join(need)
+        + ". Install that, restart me, and ask again."
+    )
+
+
 # The agent may never change its own rules, the checks, CI, licences or lockfiles.
 PROTECTED = re.compile(
     r"^(AGENTS\.md|scripts/regress\.py|\.github/|src/edith/server/self_dev\.py"
@@ -221,7 +278,7 @@ def _claude(
     # Fixed argv, no shell: the prompt is one argument, never parsed by a shell.
     proc = subprocess.Popen(  # nosemgrep
         [  # nosemgrep
-            CLAUDE,
+            claude_exe() or "claude.exe",
             "-p",
             prompt,
             "--append-system-prompt",
@@ -269,7 +326,7 @@ def _checks(wt: Path) -> tuple[bool, list[str]]:
     if py:
         for cmd in (["check"], ["format", "--check"]):
             r = subprocess.run(
-                ["uvx", "ruff", *cmd, *py], cwd=wt, capture_output=True, text=True
+                [*_ruff(), *cmd, *py], cwd=wt, capture_output=True, text=True
             )
             ok &= r.returncode == 0
             notes.append(f"ruff {cmd[0]}: {'pass' if not r.returncode else 'FAIL'}")
@@ -382,6 +439,14 @@ def _run(step) -> None:
             _say(f"Self-dev stopped: {exc}")
 
 
+def _ruff() -> list[str]:
+    """EDITH's own ruff (in its .venv) when there is one, else uvx's."""
+    own = REPO / ".venv" / "Scripts" / "ruff.exe"
+    if own.is_file():
+        return [str(own)]
+    return [found] if (found := shutil.which("ruff")) else ["uvx", "ruff"]
+
+
 def start(request: str, *, skip_clarify: bool = False) -> str:
     with _lock:
         state = _job.get("state")
@@ -419,6 +484,8 @@ def start(request: str, *, skip_clarify: bool = False) -> str:
                 + " Or say 'just plan it' to let me propose the default."
             )
             return prompt
+        if why := _not_ready():
+            return why
         wt.parent.mkdir(parents=True, exist_ok=True)
         _git("worktree", "add", "-q", "-b", branch, str(wt), "HEAD")
         _job.clear()
@@ -442,6 +509,8 @@ def clarify(answer: str) -> str:
         extra = (answer or "").strip()
         if extra and not _SKIP_CLARIFY.search(extra):
             _job["request"] = f"{_job['request']} Requirements: {extra[:500]}"
+        if why := _not_ready():
+            return why
         wt = Path(_job["dir"])
         branch = _job["branch"]
         wt.parent.mkdir(parents=True, exist_ok=True)
@@ -463,6 +532,8 @@ def go(said: str) -> str:
         return "There's no plan waiting for approval."
     if not _GO.search(said or ""):
         return "I need you to say go yourself before I change my code."
+    if why := _not_ready():
+        return why
     _job["state"] = "coding"
     _save()
     threading.Thread(target=_run, args=(_build,), daemon=True, name="self-dev").start()
