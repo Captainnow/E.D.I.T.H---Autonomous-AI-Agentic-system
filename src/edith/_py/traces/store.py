@@ -257,6 +257,8 @@ class TraceStore:
         where = " AND ".join(clauses) if clauses else "1=1"
         sql = f"SELECT * FROM traces WHERE {where} ORDER BY started_at DESC LIMIT ?"
         params.append(limit)
+        # Hardcoded WHERE clauses; all filter values use ? placeholders.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_trace(r) for r in rows]
 

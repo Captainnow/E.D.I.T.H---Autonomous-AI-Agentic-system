@@ -146,8 +146,10 @@ class TelemetryAggregator:
     def _safe_col(self, col_name: str) -> bool:
         """Check if a column exists in the telemetry table."""
         try:
-            self._conn.execute(f"SELECT {col_name} FROM telemetry LIMIT 0")
-            return True
+            cols = {
+                row[1] for row in self._conn.execute("PRAGMA table_info(telemetry)")
+            }
+            return col_name in cols
         except sqlite3.OperationalError as exc:
             logger.debug("Telemetry aggregator table check failed: %s", exc)
             return False
@@ -216,6 +218,8 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY model_id ORDER BY call_count DESC"
         )
+        # Hardcoded column fragments; all filter values use ? placeholders.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
         rows = self._conn.execute(sql, params).fetchall()
         result = []
         for r in rows:
@@ -313,6 +317,8 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY engine ORDER BY call_count DESC"
         )
+        # Hardcoded column fragments; all filter values use ? placeholders.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
         rows = self._conn.execute(sql, params).fetchall()
         result = []
         for r in rows:
@@ -438,6 +444,8 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY batch_id ORDER BY total_requests DESC"
         )
+        # Hardcoded WHERE clauses; all filter values use ? placeholders.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
         rows = self._conn.execute(sql, params).fetchall()
         results: List[Dict[str, Any]] = []
         for r in rows:
@@ -464,6 +472,8 @@ class TelemetryAggregator:
     ) -> List[Dict[str, Any]]:
         where, params = self._time_filter(since, until)
         sql = f"SELECT * FROM telemetry{where} ORDER BY timestamp"
+        # Hardcoded WHERE clauses; all filter values use ? placeholders.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
         rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
@@ -479,8 +489,11 @@ class TelemetryAggregator:
 
     def pragmas(self) -> tuple[str, int, int]:
         """Return (journal_mode, synchronous, busy_timeout), as the Rust-backed store does."""
-        q = ("journal_mode", "synchronous", "busy_timeout")
-        return tuple(self._conn.execute(f"PRAGMA {p}").fetchone()[0] for p in q)  # type: ignore[return-value]
+        return (
+            self._conn.execute("PRAGMA journal_mode").fetchone()[0],
+            self._conn.execute("PRAGMA synchronous").fetchone()[0],
+            self._conn.execute("PRAGMA busy_timeout").fetchone()[0],
+        )
 
     def close(self) -> None:
         self._conn.close()

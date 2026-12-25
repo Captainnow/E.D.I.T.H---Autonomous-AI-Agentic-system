@@ -238,6 +238,8 @@ class TelemetryStore:
         """Add new columns to existing databases (idempotent)."""
         for col_name, col_def in _MIGRATE_COLUMNS:
             try:
+                # _MIGRATE_COLUMNS is a hardcoded schema constant.
+                # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query  # noqa: E501
                 self._conn.execute(
                     f"ALTER TABLE telemetry ADD COLUMN {col_name} {col_def}",
                 )
@@ -394,8 +396,11 @@ class TelemetryStore:
 
     def pragmas(self) -> tuple[str, int, int]:
         """Return (journal_mode, synchronous, busy_timeout), as the Rust-backed store does."""
-        q = ("journal_mode", "synchronous", "busy_timeout")
-        return tuple(self._conn.execute(f"PRAGMA {p}").fetchone()[0] for p in q)  # type: ignore[return-value]
+        return (
+            self._conn.execute("PRAGMA journal_mode").fetchone()[0],
+            self._conn.execute("PRAGMA synchronous").fetchone()[0],
+            self._conn.execute("PRAGMA busy_timeout").fetchone()[0],
+        )
 
     def close(self) -> None:
         """Flush pending records and close the underlying SQLite connection."""

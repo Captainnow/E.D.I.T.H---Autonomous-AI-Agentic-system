@@ -102,6 +102,8 @@ def _fetch(path: Path) -> bool:
     tmp = path.with_suffix(".part")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Fixed HTTPS constant (VAD_URL) pointing to the official Silero repo.
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected  # noqa: E501
         with urllib.request.urlopen(VAD_URL, timeout=15) as r:
             data = r.read(8 * 1024 * 1024)
         if (

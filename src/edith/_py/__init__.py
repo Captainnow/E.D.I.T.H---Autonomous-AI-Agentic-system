@@ -42,6 +42,8 @@ def fallback(namespace: dict[str, Any], rel_path: str) -> None:
     _unregister(namespace.get("__name__", ""))
     path = _HERE / rel_path
     code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
+    # Runs our own shipped pure-Python fallback inside the caller's namespace.
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
     exec(code, namespace)  # noqa: S102 - our own source file, shipped with EDITH
     if not _warned:
         log.warning(
