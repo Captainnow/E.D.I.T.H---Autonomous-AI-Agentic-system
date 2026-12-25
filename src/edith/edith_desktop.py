@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import functools
 import json
 import logging
 import os
@@ -40,6 +41,8 @@ import numpy as np
 
 from edith import voice_id
 from edith.core.paths import get_config_dir
+from edith.live_voice import early_ears
+from edith.live_voice.sound import LiveSound
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -464,14 +467,35 @@ def is_barge_in(heard: str, said: list[str]) -> bool:
     return len(words) >= 3 and sum(w in spoken for w in words) < 0.3 * len(words)
 
 
+# Said from memory while a slow answer is on its way, and while you pause mid-sentence.
+ACKS = ("One moment, sir.", "Let me see.", "Checking, sir.")
+ACK_AFTER_S = 2.5
+HUM = "Mm-hm."
+_HUM_HEARD = re.compile(r"\b(?:mm+-?\s?hm+|mhm+|uh-huh)\b[.,!]?\s*", re.I)
+
+
+def _warm_server() -> None:
+    try:
+        httpx.post(f"{API}/v1/edith/warm", timeout=5)
+    except httpx.HTTPError:
+        pass
+
+
+@functools.lru_cache(maxsize=1)
+def _tls():
+    """One TLS setup for every request: httpx otherwise rebuilds it (~80 ms) each time."""
+    return httpx.create_ssl_context()
+
+
 class Mouth:
     """Speaks sentences in order on its own thread; stop() cuts it off at once."""
 
     def __init__(self, settings: dict):
         self.s = settings
         self.q: queue.Queue[tuple[int, str]] = queue.Queue()
-        # Sentences are synthesized one ahead of playback, so there's no gap between them.
-        self.ready: queue.Queue[tuple[int, str, object]] = queue.Queue()
+        # Sentences are synthesized one ahead of playback, so there's no gap between them;
+        # each starts playing on its first piece of audio (LiveSound).
+        self.ready: queue.Queue[tuple[int, str, LiveSound]] = queue.Queue()
         self.gen = 0
         self.busy = False
         self.last_spoke = 0.0
@@ -483,6 +507,11 @@ class Mouth:
         # One voice at a time (shares the PortAudio-reset lock), stopped in < 50 ms.
         self.player = Player(lock=AUDIO_LOCK)
         edith_voice.warm()  # so the first reply isn't held up by scipy's import
+        if not self.s.get("private_voice"):
+            from edith.server import presence
+
+            stock = (*ACKS, HUM, *presence.lines("wake"))
+            edith_voice.prime(stock, self.s.get("voice") or None)
         threading.Thread(target=self._synth, daemon=True, name="edith-voice").start()
         threading.Thread(target=self._loop, daemon=True, name="edith-mouth").start()
 
@@ -492,6 +521,20 @@ class Mouth:
         )  # said as a name, not spelled
         if re.search(r"[a-z0-9]", text, re.I):
             self.q.put((self.gen, text))
+
+    def aside(self, text: str) -> bool:
+        """A stock line said while you wait or talk ("One moment, sir", "Mm-hm"): only
+        from memory, only when she's silent, and never counted as her answer."""
+        from edith import edith_voice
+
+        line = edith_voice.cached(text, self.s.get("voice") or None)
+        if line is None or self.speaking or self.s["private_voice"]:
+            return False
+        sound = LiveSound(edith_voice.EDGE_SR, aside=True)
+        sound.feed(line)
+        sound.close()
+        self.ready.put((self.gen, text, sound))
+        return True
 
     def stop(self) -> None:
         """Hard flush: the voice stops within one 20 ms block; queued sentences are drained."""
@@ -523,11 +566,6 @@ class Mouth:
         """How loud EDITH's voice is right now (for the echo gate)."""
         return self.player.level
 
-    def _edge(self, text: str) -> np.ndarray | None:
-        from edith import edith_voice
-
-        return edith_voice.synth(text, self.s.get("voice") or None)
-
     def _local(self, text: str, gen: int) -> None:
         import comtypes.client
 
@@ -542,37 +580,51 @@ class Mouth:
             gen, text = self.q.get()
             if gen != self.gen:
                 continue
-            audio = None
+            from edith import edith_voice
+
+            sound = LiveSound(edith_voice.EDGE_SR)
+            self.ready.put((gen, text, sound))  # playing may start before it's complete
             if not self.s["private_voice"]:
                 try:
-                    audio = self._edge(text)
+                    edith_voice.stream(
+                        text,
+                        self.s.get("voice") or None,
+                        sound.feed,
+                        alive=lambda g=gen: g == self.gen,
+                    )
                 except Exception as exc:
                     log.warning(
                         "Online voice failed (%s); using the offline voice",
                         type(exc).__name__,
                     )
-            self.ready.put((gen, text, audio))
+            sound.close()
 
     def _loop(self) -> None:
         import comtypes
 
         comtypes.CoInitialize()
         while True:
-            gen, text, audio = self.ready.get()
+            gen, text, sound = self.ready.get()
             if gen != self.gen:
                 continue
             self.busy = True
             self.said.append((time.time(), text))
             from edith.live import latency
 
-            latency.mark("first_audio")  # only the turn's first sentence counts
+            def started(aside=sound.aside) -> None:
+                if not aside:
+                    latency.mark("first_audio")  # only the turn's first sentence counts
+
+            def alive(g=gen) -> bool:
+                return g == self.gen
+
             try:
-                if gen == self.gen:
-                    if audio is not None:
-                        self.player.ready()
-                        self.player.play(*audio, alive=lambda g=gen: g == self.gen)
-                    else:
-                        self._local(text, gen)
+                if sound.wait_start(alive):
+                    self.player.ready()
+                    self.player.play(sound, sound.sr, alive=alive, on_start=started)
+                elif alive():
+                    started()
+                    self._local(text, gen)
             except Exception:
                 log.warning("Speaking failed", exc_info=True)
             finally:
@@ -612,10 +664,19 @@ class Brain:
         self.history: list[dict] = []
         self.busy = False
         self._interrupted = False
+        self._acks = 0
 
     def interrupt(self) -> None:
         """The user talked over the answer: stop it and note that in the context."""
         self._interrupted = True
+
+    def _ack(self, gen: int) -> None:
+        """The answer is slow to start (a task, a search): say so instead of dead air."""
+        from edith.live import prefs
+
+        if gen == self.mouth.gen and prefs.load()["quick_ack"]:
+            self._acks += 1
+            self.mouth.aside(ACKS[self._acks % len(ACKS)])
 
     def ask(self, text: str, on_text=None) -> str:
         self.history.append({"role": "user", "content": text})
@@ -632,6 +693,9 @@ class Brain:
 
         gen = self.mouth.gen
         full = ""
+        waiting = threading.Timer(ACK_AFTER_S, self._ack, args=(gen,))
+        waiting.daemon = True
+        waiting.start()
         pieces = SentenceStream()  # the first clause goes to the voice early
         self.busy, self._interrupted = True, False
         if self.turn is not None:
@@ -640,6 +704,7 @@ class Brain:
             with httpx.stream(
                 "POST",
                 f"{API}/v1/edith/reply/stream",
+                verify=_tls(),
                 timeout=180,
                 json={"conversation_id": "desktop", "messages": messages},
             ) as r:
@@ -650,6 +715,7 @@ class Brain:
                     if gen != self.mouth.gen:  # interrupted
                         break
                     if not full and delta.strip():
+                        waiting.cancel()
                         latency.mark("first_token")
                     full += delta
                     for piece in pieces.feed(delta):
@@ -657,10 +723,12 @@ class Brain:
                             self.turn.speaking()
                         self.mouth.say(_persona(piece))
         except Exception as exc:
+            waiting.cancel()
             log.warning("Brain request failed: %s", exc)
             if not full:
                 full = "Sorry sir, I can't reach my brain right now."
                 pieces.feed(full + " ")
+        waiting.cancel()
         if gen == self.mouth.gen:
             if rest := pieces.flush():
                 self.mouth.say(_persona(rest))
@@ -716,6 +784,7 @@ def list_mics() -> list[str]:
 
 # "Learn my voice" opens the voice setup in the window (recording there, never by ear:
 # by ear it learned EDITH's own prompts). The server answers it and "forget my voice".
+EARLY_LOOK = 9  # frames (~0.7 s) of someone talking over her before the first check
 ARMED_S = (
     8.0  # after a bare "Edith", the next words are hers for this long (one command)
 )
@@ -977,6 +1046,7 @@ class Ears:
         mouth = self.app.mouth
         mouth.player.duck(True)
         quiet = 0
+        looked = False
         while len(frames) < 22 and quiet < 6:  # up to ~1.8 s, or a short pause
             c = stream.read(CHUNK)[0][:, 0]
             frames.append(c)
@@ -986,6 +1056,18 @@ class Ears:
                 < max(noise * 2, 300)
                 else 0
             )
+            if len(frames) >= EARLY_LOOK and not looked:
+                # Don't make them finish the sentence: if the first words already say
+                # it's for her, she stops now. Unsure? Keep listening, judge it at the end.
+                looked = True
+                if self._interrupting(stream, wake, stt, frames, noise, final=False):
+                    return
+        if not self._interrupting(stream, wake, stt, frames, noise, final=True):
+            mouth.player.duck(False)
+
+    def _interrupting(self, stream, wake, stt, frames, noise, *, final: bool) -> bool:
+        """Do these words stop her? If so she stops, and the rest of them is heard."""
+        mouth = self.app.mouth
         audio = (
             np.concatenate([*frames, np.zeros(SR // 4, np.int16)]).astype(np.float32)
             / 32768.0
@@ -997,6 +1079,10 @@ class Ears:
         named = bool(_WAKE_ANY.search(heard))
         awake = self.app.turn.state is not State.STANDBY
         words = heard.strip()
+        if not (
+            final or named or conversation.is_stop(words) or len(words.split()) > 2
+        ):
+            return False  # too little to tell yet: her own echo, or a word misheard
         by_voice = (
             not named
             and words
@@ -1018,23 +1104,28 @@ class Ears:
             self.app.turn.interrupted()
             self.app.set_state("hearing")
             self._hear(stream, stt, frames, noise, wake_word=named, armed=not named)
-        else:
-            mouth.player.duck(False)
-            if heard.strip():
-                log.info(
-                    "Ignored while speaking (no wake word): %r", heard.strip()[:60]
-                )
+            return True
+        if final and words:
+            log.info("Ignored while speaking (no wake word): %r", words[:60])
+        return False
 
-    def _partial(self, frames) -> str:
-        """A quick look (tiny model) at the last few seconds, to judge if the user is done."""
-        audio = np.concatenate(frames[-60:]).astype(np.float32) / 32768.0  # <= 4.8 s
-        try:
-            segs, _ = self.wake.transcribe(
-                audio, language="en", beam_size=1, without_timestamps=True
-            )
-            return " ".join(seg.text for seg in segs).strip()
-        except Exception:
-            return ""
+    @staticmethod
+    def _transcribe(stt, frames) -> str:
+        """The words in these frames, with the bigger model."""
+        # Whisper mishears clipped endings, so the audio always ends in a little silence.
+        audio = np.concatenate([*frames, np.zeros(SR // 4, np.int16)])
+        # beam 5 + the words EDITH hears most: as fast as greedy here, fewer mishearings
+        # ("bug boundary"). For more accuracy set EDITH_DESKTOP_STT=small (about 4x slower on CPU).
+        model = stt.get() if hasattr(stt, "get") else stt  # Lazy, or a model as is
+        segs, _ = model.transcribe(
+            audio.astype(np.float32) / 32768.0,
+            language="en",
+            beam_size=5,
+            vad_filter=True,
+            initial_prompt=_STT_HINTS,
+            hotwords=os.environ.get("EDITH_STT_HOTWORDS", "").strip() or None,
+        )
+        return " ".join(seg.text for seg in segs).strip()
 
     def _hear(
         self, stream, stt, frames, noise, wake_word: bool, armed: bool = False
@@ -1042,52 +1133,65 @@ class Ears:
         """Hear the rest of a command. It runs only if it was addressed to EDITH: the
         wake word was heard (wake_word), or it is the one command after a bare "Edith"
         (armed), or the words themselves start with her name."""
+        from edith.live import conversation, latency, prefs
         from edith.live_voice import endpointing
 
         if armed:
             self.app.armed_until = 0.0  # one command only
 
         start = last_voice = time.time()
+        key = 0.0
         voiced = bool(frames)
-        partial, partial_for = "", None
+        # Whisper starts on your first quiet moment, not after the whole pause: by the time
+        # the turn is judged over, the words are usually ready.
+        early = early_ears.EarlyText(lambda f: self._transcribe(stt, f))
+        used, soft = 0, False  # frames in the early text; quiet speech after them?
+        hums = prefs.load()["listening_sounds"]
+        self._get_ready(stt)
+        hummed = 0.0
         while time.time() - start < 20 and not getattr(self.app, "done", False):
             if not getattr(self.app, "interface_active", True):
                 return
             chunk = stream.read(CHUNK)[0][:, 0]
             frames.append(chunk)
-            if float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) > max(
-                noise * 2.5, 400
-            ):
+            level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            if level > max(noise * 2.5, 400) and time.time() - hummed > 0.7:
                 last_voice, voiced = time.time(), True
+            elif level > max(noise * 1.8, 280):
+                soft = True
             silence_ms = (time.time() - last_voice) * 1000
+            if voiced and silence_ms >= early_ears.START_MS:
+                if used == 0 or key != last_voice:
+                    key, used, soft = last_voice, len(frames), False
+                    early.start(key, list(frames))
             if voiced and silence_ms >= endpointing.COMMIT_MS:
                 # ~450 ms for a finished command; up to 1.35 s after "and...", "um..."
-                if partial_for != last_voice:
-                    partial, partial_for = self._partial(frames), last_voice
-                if endpointing.decide(partial, silence_ms) == "commit":
+                so_far = early.peek(last_voice)
+                if endpointing.decide(so_far or "", silence_ms) == "commit":
                     break
+                if (
+                    hums
+                    and so_far
+                    and len(so_far.split()) >= 5
+                    and time.time() - hummed > 8
+                    and self.app.mouth.aside(HUM)
+                ):
+                    hummed = time.time()  # "Mm-hm": still with you, go on
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
                     self._arm()
                 return
-        from edith.live import conversation, latency
-
-        latency.mark("speech_end")
+        now = time.monotonic()
+        latency.mark("speech_end", now - (time.time() - last_voice))
+        latency.mark("commit", now)
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self.app.set_state("thinking")
-        # beam 5 + the words EDITH hears most: as fast as greedy here, fewer mishearings
-        # ("bug boundary"). For more accuracy set EDITH_DESKTOP_STT=small (about 4x slower on CPU).
-        model = stt.get() if hasattr(stt, "get") else stt  # Lazy, or a model as is
-        segs, _ = model.transcribe(
-            audio,
-            language="en",
-            beam_size=5,
-            vad_filter=True,
-            initial_prompt=_STT_HINTS,
-            hotwords=os.environ.get("EDITH_STT_HOTWORDS", "").strip() or None,
-        )
-        text = " ".join(seg.text for seg in segs).strip()
+        text = None if soft else early.result(last_voice)
+        if text is None:  # no early text, or a soft last word came after it
+            text = self._transcribe(stt, frames)
+        if hummed:
+            text = _HUM_HEARD.sub("", text).strip()  # her own "Mm-hm", not your words
         latency.mark("heard")
         named = bool(_WAKE_PREFIX.match(text))
         text = _WAKE_PREFIX.sub("", text).strip()
@@ -1132,6 +1236,17 @@ class Ears:
         # Esc twice stops it); the server holds this command until it ends.
         self.app.mouth.stop()
         threading.Thread(target=self._ask, args=(text,), daemon=True).start()
+
+    def _get_ready(self, stt) -> None:
+        """While you're still talking: load Whisper if it was unloaded, and have the
+        server reopen its connections, so neither is waited for once you finish."""
+        if hasattr(stt, "warm"):
+            stt.warm()
+        now = time.monotonic()
+        if now - getattr(self, "_warmed", -1e9) < 90:  # connections stay open 2 min
+            return
+        self._warmed = now
+        threading.Thread(target=_warm_server, args=(), daemon=True).start()
 
     def _ask(self, text: str) -> None:
         """Ask the brain. When EDITH answers with a question ("Is that exactly right?"),

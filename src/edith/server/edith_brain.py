@@ -65,6 +65,7 @@ _HTTP = httpx.Client(
 )
 _WARM_LOCK = threading.Lock()
 _WARM_DONE = False
+_WARMED_AT = -1e9  # monotonic time of the last warm-up asked for by the voice
 _RETRY_STATUS = {429, 500, 502, 503}  # busy or briefly down: worth one quick retry
 _RETRY_MAX_WAIT = 2.0  # longer waits (an exhausted quota) fall back instead
 TOOL_RESULT_MAX = int(os.environ.get("EDITH_TOOL_RESULT_MAX", "6000"))
@@ -4860,6 +4861,47 @@ def edith_speak(req: _SpeakRequest, request: Request) -> Response:
     )
 
 
+@edith_router.post("/v1/edith/speak/stream")
+def edith_speak_stream(req: _SpeakRequest, request: Request) -> StreamingResponse:
+    """The same voice as it is made: raw 16-bit mono PCM at 24 kHz, so the HUD starts
+    speaking on the first piece instead of waiting for the whole sentence."""
+    _check(request, json_body=True)
+    import queue
+
+    from edith import edith_voice
+
+    pieces: queue.Queue[Any] = queue.Queue()
+    gone = threading.Event()
+
+    def make() -> None:
+        try:
+            edith_voice.stream(
+                req.text, None, pieces.put, alive=lambda: not gone.is_set()
+            )
+            pieces.put(None)
+        except Exception as exc:  # noqa: BLE001 - told to the caller below
+            pieces.put(exc)
+
+    threading.Thread(target=make, daemon=True, name="edith-speak").start()
+    first = pieces.get()
+    if first is None or isinstance(first, Exception):
+        logger.warning("EDITH voice failed: %s", type(first).__name__)
+        raise HTTPException(status_code=503, detail="voice unavailable")
+
+    def body():
+        piece = first
+        try:
+            while piece is not None and not isinstance(piece, Exception):
+                yield (piece.clip(-1, 1) * 32767).astype("<i2").tobytes()
+                piece = pieces.get()
+        finally:
+            gone.set()  # the HUD hung up (interrupted): stop fetching
+
+    return StreamingResponse(
+        body(), media_type="audio/L16;rate=24000", headers={"Cache-Control": "no-store"}
+    )
+
+
 @edith_router.get("/v1/edith/actions")
 def edith_actions(request: Request, limit: int = 100) -> dict[str, Any]:
     _check(request)
@@ -5670,6 +5712,18 @@ def edith_interrupt(request: Request) -> dict[str, Any]:
         "seq": kill_switch.epoch(),
         "rust": kill_switch.RUST_BACKED,
     }
+
+
+@edith_router.post("/v1/edith/warm")
+def edith_warm(request: Request) -> dict[str, bool]:
+    """You started talking: reopen the providers' connections now (no tokens used), so
+    the answer isn't held up by them. At most every 90 s; they stay open for 120 s."""
+    global _WARMED_AT
+    _check(request)
+    if time.monotonic() - _WARMED_AT > 90:
+        _WARMED_AT = time.monotonic()
+        warm_brain(force=True)
+    return {"ok": True}
 
 
 @edith_router.get("/v1/edith/live/prefs")

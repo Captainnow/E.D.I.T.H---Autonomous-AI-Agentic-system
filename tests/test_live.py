@@ -17,9 +17,16 @@ from edith.live.perception import El, View, prune
 
 def test_prefs_defaults_save_and_clamp(tmp_path, monkeypatch):
     monkeypatch.setattr(prefs, "path", lambda: tmp_path / "live.json")
-    assert prefs.load() == {"voice_interrupt": True, "awake_min": 10}
+    assert prefs.load() == {
+        "voice_interrupt": True,
+        "quick_ack": True,
+        "listening_sounds": False,
+        "awake_min": 10,
+    }
     assert prefs.save({"voice_interrupt": False, "awake_min": 500, "junk": 1}) == {
         "voice_interrupt": False,
+        "quick_ack": True,
+        "listening_sounds": False,
         "awake_min": 120,
     }
     assert prefs.load()["voice_interrupt"] is False
@@ -113,13 +120,15 @@ def test_who_may_interrupt():
 
 def test_turn_latency_breakdown():
     latency.TURNS.clear()
-    latency.mark("speech_end", 10.0)
+    latency.mark("speech_end", 9.5)  # your last word
+    latency.mark("commit", 10.0)  # the turn is judged over
     latency.mark("heard", 10.3)
     latency.mark("first_token", 11.0)
     latency.mark("first_audio", 11.25)
     latency.mark("first_audio", 12.0)  # later sentences don't count
     assert latency.TURNS[-1] == {
-        "reply_ms": 1250,
+        "reply_ms": 1750,
+        "pause_ms": 500,
         "hear_ms": 300,
         "think_ms": 700,
         "voice_ms": 250,
@@ -127,7 +136,7 @@ def test_turn_latency_breakdown():
     latency.mark("barge_in", 20.0)
     latency.mark("silent", 20.04)
     s = latency.summary()
-    assert s["reply_ms"] == 1250 and s["barge_ms"] == 40 and s["turns"] == 1
+    assert s["reply_ms"] == 1750 and s["barge_ms"] == 40 and s["turns"] == 1
 
 
 def test_tool_latency():

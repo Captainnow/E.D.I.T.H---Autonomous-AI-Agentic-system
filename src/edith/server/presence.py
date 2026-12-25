@@ -565,6 +565,11 @@ def current_mood() -> str:
         return ""
 
 
+def lines(kind: str) -> tuple[str, ...]:
+    """Every phrasing of a kind of event, so the voice can prepare them ahead."""
+    return tuple(_FLAVOR_LINES.get(kind) or ())
+
+
 def flavor(kind: str, **kwargs: object) -> str:
     """Varied, non-repetitive E.D.I.T.H. phrasing for instant events."""
     try:

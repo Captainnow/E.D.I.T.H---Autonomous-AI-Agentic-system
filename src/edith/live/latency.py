@@ -1,9 +1,10 @@
 """Where the time goes in a spoken turn, measured on every turn.
 
-    speech end -> text heard (STT) -> first word from the brain -> first sound out
+    you go quiet -> turn judged over -> text heard (STT) -> first word -> first sound
 
-Marks are monotonic times. Each finished turn is logged once
-("latency: reply 1.42 s = hear 0.31 + think 0.86 + voice 0.25") and kept in a small
+Marks are monotonic times. The clock starts at your last word, so the pause EDITH waits
+to be sure you're done counts too. Each finished turn is logged once
+("latency: reply 1.42 s = pause 0.48 + hear 0.01 + think 0.68 + voice 0.25") and kept in a small
 ring the HUD's System card reads. Tool round trips (call -> settled -> answered)
 are kept the same way.
 """
@@ -25,7 +26,7 @@ _CUR: dict[str, float] = {}
 
 
 def mark(name: str, t: float | None = None) -> None:
-    """speech_end | heard | first_token | first_audio | barge_in | silent."""
+    """speech_end | commit | heard | first_token | first_audio | barge_in | silent."""
     t = time.monotonic() if t is None else t
     with _LOCK:
         if name == "speech_end":
@@ -45,15 +46,19 @@ def _finish() -> None:
     c = dict(_CUR)
     end = c["speech_end"]
     row = {"reply_ms": round((c["first_audio"] - end) * 1000)}
+    turn_over = c.get("commit", end)
+    if "commit" in c:
+        row["pause_ms"] = round((turn_over - end) * 1000)
     if "heard" in c:
-        row["hear_ms"] = round((c["heard"] - end) * 1000)
+        row["hear_ms"] = round((c["heard"] - turn_over) * 1000)
     if "first_token" in c:
         row["think_ms"] = round((c["first_token"] - c.get("heard", end)) * 1000)
         row["voice_ms"] = round((c["first_audio"] - c["first_token"]) * 1000)
     TURNS.append(row)
     log.info(
-        "latency: reply %.2f s = hear %.2f + think %.2f + voice %.2f",
+        "latency: reply %.2f s = pause %.2f + hear %.2f + think %.2f + voice %.2f",
         row["reply_ms"] / 1000,
+        row.get("pause_ms", 0) / 1000,
         row.get("hear_ms", 0) / 1000,
         row.get("think_ms", 0) / 1000,
         row.get("voice_ms", 0) / 1000,
@@ -93,6 +98,7 @@ def summary() -> dict[str, Any]:
 
     return {
         "reply_ms": med([t["reply_ms"] for t in turns]),
+        "pause_ms": med([t["pause_ms"] for t in turns if "pause_ms" in t]),
         "hear_ms": med([t["hear_ms"] for t in turns if "hear_ms" in t]),
         "think_ms": med([t["think_ms"] for t in turns if "think_ms" in t]),
         "voice_ms": med([t["voice_ms"] for t in turns if "voice_ms" in t]),

@@ -11,10 +11,13 @@ Tune with EDITH_VOICE / EDITH_RATE / EDITH_PITCH, EDITH_FX (0 = clean, the defau
 from __future__ import annotations
 
 import asyncio
+import collections
+import importlib.util
 import io
 import os
 import re
 import threading
+from typing import Callable
 
 import numpy as np
 
@@ -97,6 +100,137 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         except Exception:
             pass  # the online voice below
     return _edge(text, voice)
+
+
+# Short lines EDITH says again and again ("Yes, sir?", "One moment, sir."): kept in memory,
+# so they start at once. Like PersonaPlex's voice prompt, prepared before it is needed.
+CACHE_CHARS, CACHE_MAX = 60, 64
+_LINES: collections.OrderedDict[tuple[str, str], np.ndarray] = collections.OrderedDict()
+_LINES_LOCK = threading.Lock()
+EDGE_SR = 24000  # what the online voice sends
+
+
+def cached(text: str, voice: str | None = None) -> np.ndarray | None:
+    with _LINES_LOCK:
+        return _LINES.get((text, voice or VOICE))
+
+
+def _remember(text: str, voice: str | None, audio: np.ndarray) -> None:
+    if len(text) > CACHE_CHARS or not len(audio):
+        return
+    with _LINES_LOCK:
+        _LINES[(text, voice or VOICE)] = audio
+        while len(_LINES) > CACHE_MAX:
+            _LINES.popitem(last=False)
+
+
+def stream(
+    text: str,
+    voice: str | None,
+    feed: Callable[[np.ndarray], None],
+    alive: Callable[[], bool] = lambda: True,
+) -> int:
+    """Like synth(), but hands the audio to *feed* piece by piece as it arrives, so
+    speaking starts on the first piece. Returns the sample rate. Raises if the voice
+    failed (pieces already fed are good)."""
+    from edith.live_voice import tts_client
+    from edith.live_voice.text import strip_markdown
+
+    text = strip_markdown(text)
+    if (line := cached(text, voice)) is not None:
+        feed(line)
+        return EDGE_SR
+    whole = float(os.environ.get("EDITH_FX", "0")) > 0  # the effect needs all of it
+    pieces = importlib.util.find_spec("av") is not None  # comes with faster-whisper
+    cloned = not is_hindi(text) and not voice and tts_client.available()
+    if whole or cloned or not pieces:
+        audio, sr = synth(text, voice)
+        if sr != EDGE_SR:
+            audio = np.interp(
+                np.arange(0, len(audio), sr / EDGE_SR), np.arange(len(audio)), audio
+            ).astype(np.float32)
+        feed(audio)
+        return EDGE_SR
+
+    got: list[np.ndarray] = []
+
+    def out(block: np.ndarray) -> None:
+        got.append(block)
+        feed(block)
+
+    asyncio.run(_edge_stream(text, voice, out, alive))
+    if alive():
+        _remember(text, voice, np.concatenate(got) if got else np.zeros(0, np.float32))
+    return EDGE_SR
+
+
+async def _edge_stream(text, voice, out, alive) -> None:  # noqa: ANN001
+    import edge_tts
+
+    decode, raw, heard = Mp3Pieces(), b"", False
+    async for chunk in edge_tts.Communicate(
+        text,
+        HINDI_VOICE if is_hindi(text) else voice or VOICE,
+        rate=RATE,
+        pitch=PITCH,
+    ).stream():
+        if not alive():
+            return
+        if chunk["type"] == "audio":
+            raw += chunk["data"]
+            for block in decode.feed(chunk["data"]):
+                heard = True
+                out(block)
+    for block in decode.feed(b""):
+        heard = True
+        out(block)
+    if raw and not heard:  # not decodable in pieces: all at once, as before
+        import soundfile
+
+        out(soundfile.read(io.BytesIO(raw), dtype="float32")[0])
+
+
+class Mp3Pieces:
+    """MP3 bytes in, mono float32 blocks out, without waiting for the end of the file."""
+
+    def __init__(self) -> None:
+        import av
+
+        self._codec = av.CodecContext.create("mp3", "r")
+
+    def feed(self, data: bytes) -> list[np.ndarray]:
+        """b"" means that was all: returns whatever is left."""
+        import av
+
+        blocks = []
+        packets = self._codec.parse(data)
+        if not data:
+            packets = [*packets, None]
+        for packet in packets:
+            try:
+                frames = self._codec.decode(packet)
+            except av.error.FFmpegError:
+                continue  # a header or a damaged piece: the next one is fine
+            for frame in frames:
+                a = frame.to_ndarray()
+                a = a.mean(axis=0) if frame.format.is_planar else a.reshape(-1)
+                if a.dtype == np.int16 or frame.format.name.startswith("s16"):
+                    a = a / 32768.0
+                blocks.append(a.astype(np.float32))
+        return blocks
+
+
+def prime(lines, voice: str | None = None) -> None:  # noqa: ANN001
+    """Fetch EDITH's stock lines in the background so they play from memory."""
+
+    def load() -> None:
+        for line in lines:
+            try:
+                stream(line, voice, lambda _b: None)
+            except Exception:  # noqa: BLE001 - offline: they're fetched when first said
+                return
+
+    threading.Thread(target=load, name="edith-voice-prime", daemon=True).start()
 
 
 def _edge(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:

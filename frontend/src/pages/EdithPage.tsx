@@ -4,6 +4,8 @@ import { Check, ChevronDown, CircleDashed, Crosshair, Eye, GraduationCap, Hand, 
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, clearHistory, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainRaceMode, type BrainStatus } from '../lib/brain';
+import { LiveVoice } from '../lib/liveVoice';
+import { endWait } from '../lib/turnEnd';
 import { isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
 import { useSupporter } from '../lib/early';
@@ -244,15 +246,15 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
 }
 
 /** EDITH's voice from the local server (deep neural voice + metallic effect). */
-async function edithSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
-  const r = await fetch(hub() + '/v1/edith/speak', {
+async function edithSpeech(text: string, signal?: AbortSignal): Promise<Blob | LiveVoice> {
+  const r = await fetch(hub() + '/v1/edith/speak/stream', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ text: text.slice(0, 1500) }),
     signal,
   });
-  if (!r.ok) throw new Error(`voice ${r.status}`);
-  return r.blob();
+  if (!r.ok || !r.body) throw new Error(`voice ${r.status}`);
+  return new LiveVoice(r.body); // plays while the rest is still arriving
 }
 
 function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
@@ -545,7 +547,7 @@ export function EdithPage() {
   const vadRef = useRef({ floor: 0.01, aboveSince: 0, belowSince: 0, speech: false, speechStart: 0, recStart: 0 });
 
   const abortRef = useRef<AbortController | null>(null);
-  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const sourceRef = useRef<{ stop: () => void } | null>(null);
   const historyRef = useRef<Array<{ role: string; content: string }>>([]);
   const replyRef = useRef(''); // the reply so far, kept if a new question cuts it off
   const runIdRef = useRef(0);
@@ -559,6 +561,8 @@ export function EdithPage() {
   const [convoUntil, setConvoUntil] = useState(0);
   // Shared with the desktop app (live.json on the server): interrupt by voice, awake period.
   const [voiceInterrupt, setVoiceInterrupt] = useState(true);
+  const [quickAck, setQuickAck] = useState(true);
+  const [listeningSounds, setListeningSounds] = useState(false);
   const voiceIntRef = useRef(true);
   voiceIntRef.current = voiceInterrupt;
   const [awakeMin, setAwakeMin] = useState(10);
@@ -572,7 +576,9 @@ export function EdithPage() {
     convoRef.current = 0;
     setConvoUntil(0);
   };
-  const saveLive = (patch: { voice_interrupt?: boolean; awake_min?: number }) => {
+  const saveLive = (patch: { voice_interrupt?: boolean; quick_ack?: boolean; listening_sounds?: boolean; awake_min?: number }) => {
+    if ('quick_ack' in patch) setQuickAck(!!patch.quick_ack);
+    if ('listening_sounds' in patch) setListeningSounds(!!patch.listening_sounds);
     if ('voice_interrupt' in patch) setVoiceInterrupt(!!patch.voice_interrupt);
     if (patch.awake_min) setAwakeMin(patch.awake_min);
     void fetch(`${hub()}/v1/edith/live/prefs`, {
@@ -591,6 +597,7 @@ export function EdithPage() {
     spokeAtRef.current = Date.now();
     saidRef.current = [...saidRef.current.filter((x) => Date.now() - x.at < 20000), { at: Date.now(), text: spokenRef.current }];
   };
+  const warmedRef = useRef(0);
   const netErrRef = useRef(0); // consecutive "network" errors from the recognizer
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const [awakeUntil, setAwakeUntil] = useState(0);
@@ -822,6 +829,7 @@ export function EdithPage() {
     let failed = false;
     let retryMs = 0;
     let timer: number | undefined;
+    let waited = 0; // the pause that ended this sentence
     let uttFrom = -1; // where this sentence starts in the mic ring buffer
     const commit = () => {
       timer = undefined;
@@ -835,7 +843,7 @@ export function EdithPage() {
       if (!said || isEcho(said)) return;
       if (!ring || from < 0 || tooShortToJudge(said)) return heardRef.current(said);
       // Only the owner's voice gets answered (a no-op until a voice is learned).
-      const to = ring.pos - ring.rate * (settingsRef.current.pauseMs / 1000 - 0.3);
+      const to = ring.pos - ring.rate * (waited / 1000 - 0.3);
       void isOwnerVoice(ring, from, to).then((ok) =>
         ok ? heardRef.current(said) : setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (not your voice).` }]),
       );
@@ -844,6 +852,11 @@ export function EdithPage() {
     r.onresult = (e: any) => {
       const ring = pcmRef.current;
       // results arrive ~1 s after you start talking: start the clip that much earlier
+      if (!final && Date.now() - warmedRef.current > 90_000) {
+        // You started talking: have the server reopen its connections meanwhile.
+        warmedRef.current = Date.now();
+        void fetch(`${hub()}/v1/edith/warm`, { method: 'POST', headers: authHeaders() }).catch(() => undefined);
+      }
       if (uttFrom < 0 && ring) uttFrom = Math.max(0, ring.pos - ring.rate);
       interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -868,7 +881,8 @@ export function EdithPage() {
         if (WAKE_START.test(live) || (voiceIntRef.current && awake && live.split(/\s+/).length >= 2)) bargeRef.current();
       }
       window.clearTimeout(timer);
-      timer = window.setTimeout(commit, settingsRef.current.pauseMs);
+      waited = endWait(live, !interim.trim(), settingsRef.current.pauseMs);
+      timer = window.setTimeout(commit, waited);
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     r.onerror = (e: any) => {
@@ -943,7 +957,7 @@ export function EdithPage() {
   resumeRef.current = resume;
 
   // ----------------------------------------------------------------- speaking
-  const playKokoro = useCallback(async (blob: Blob, runId: number) => {
+  const playKokoro = useCallback(async (blob: Blob | LiveVoice, runId: number) => {
     const ctx = ctxRef.current ?? new AudioContext();
     ctxRef.current = ctx;
     if (ctx.state === 'suspended') {
@@ -957,6 +971,12 @@ export function EdithPage() {
       out.fftSize = 1024;
       out.connect(ctx.destination);
       outAnalyserRef.current = out;
+    }
+    if (blob instanceof LiveVoice) {
+      sourceRef.current = blob;
+      await blob.play(ctx, outAnalyserRef.current, () => runId === runIdRef.current);
+      sourceRef.current = null;
+      return;
     }
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     if (runId !== runIdRef.current) return;
@@ -1318,6 +1338,8 @@ export function EdithPage() {
           interruptSeen.current = ia;
           if (d?.live && typeof d.live.voice_interrupt === 'boolean') {
             setVoiceInterrupt(d.live.voice_interrupt);
+            setQuickAck(d.live.quick_ack !== false);
+            setListeningSounds(!!d.live.listening_sounds);
             if (d.live.awake_min) setAwakeMin(d.live.awake_min);
           }
           // Cues for work started anywhere (this window or the desktop app's voice).
@@ -2790,13 +2812,23 @@ export function EdithPage() {
             </label>
 
             <label>
-              Pause before EDITH answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Longest pause before EDITH answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={voiceInterrupt} onChange={(e) => saveLive({ voice_interrupt: e.target.checked })} />
               Interrupt by voice: talking over EDITH stops her. Off: only a tap does (Interrupt, the orb, Ctrl+Alt+I)
+            </label>
+
+            <label className="jv-check">
+              <input type="checkbox" checked={quickAck} onChange={(e) => saveLive({ quick_ack: e.target.checked })} />
+              Say “One moment, sir” when an answer is slow to start (background voice)
+            </label>
+
+            <label className="jv-check">
+              <input type="checkbox" checked={listeningSounds} onChange={(e) => saveLive({ listening_sounds: e.target.checked })} />
+              Soft “Mm-hm” when you pause mid-sentence (background voice; best with headphones)
             </label>
 
             <label>

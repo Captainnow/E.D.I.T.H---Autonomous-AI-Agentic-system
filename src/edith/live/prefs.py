@@ -2,6 +2,9 @@
 
 voice_interrupt  True: talking over EDITH stops her (while she's awake).
                  False: only a tap (HUD Interrupt, Ctrl+Alt+I, the tray) or her name does.
+quick_ack        True: if an answer takes over 2.5 s to start, she says "One moment, sir" first.
+listening_sounds True: a soft "Mm-hm" when you pause mid-sentence (off by default: with
+                 loud speakers the mic can hear it).
 awake_min        after "Hey Edith", how many minutes of real silence before she sleeps.
 """
 
@@ -12,7 +15,13 @@ import threading
 from pathlib import Path
 from typing import Any
 
-DEFAULTS: dict[str, Any] = {"voice_interrupt": True, "awake_min": 10}
+DEFAULTS: dict[str, Any] = {
+    "voice_interrupt": True,
+    "quick_ack": True,
+    "listening_sounds": False,
+    "awake_min": 10,
+}
+SWITCHES = ("voice_interrupt", "quick_ack", "listening_sounds")
 AWAKE_MIN, AWAKE_MAX = 1, 120
 _LOCK = threading.Lock()
 _CACHE: dict[str, Any] = {"mtime": -1.0, "data": dict(DEFAULTS)}
@@ -26,8 +35,9 @@ def path() -> Path:
 
 def clean(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(DEFAULTS)
-    if isinstance(data.get("voice_interrupt"), bool):
-        out["voice_interrupt"] = data["voice_interrupt"]
+    for key in SWITCHES:
+        if isinstance(data.get(key), bool):
+            out[key] = data[key]
     try:
         out["awake_min"] = int(
             min(max(int(data.get("awake_min", out["awake_min"])), AWAKE_MIN), AWAKE_MAX)
@@ -57,8 +67,9 @@ def load() -> dict[str, Any]:
 def save(patch: dict[str, Any]) -> dict[str, Any]:
     """Apply the valid parts of *patch*; a bad value keeps the current setting."""
     merged = load()
-    if isinstance(patch.get("voice_interrupt"), bool):
-        merged["voice_interrupt"] = patch["voice_interrupt"]
+    for key in SWITCHES:
+        if isinstance(patch.get(key), bool):
+            merged[key] = patch[key]
     if "awake_min" in patch:
         try:
             merged["awake_min"] = int(patch["awake_min"])

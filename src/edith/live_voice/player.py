@@ -11,6 +11,8 @@ import threading
 
 import numpy as np
 
+from edith.live_voice.sound import LiveSound
+
 BLOCK_MS = 20
 VOICE_MUTEX = threading.Lock()  # the single-audio mutex
 
@@ -39,39 +41,52 @@ class Player:
             finished_callback=finished,
         )
 
-    def play(self, audio: np.ndarray, sr: int, alive=lambda: True) -> bool:
+    def play(
+        self,
+        audio: np.ndarray | LiveSound,
+        sr: int,
+        alive=lambda: True,
+        on_start=lambda: None,
+    ) -> bool:
         """Blocks until the audio has played (True) or stop() cut it off (False).
 
-        *alive* is checked every block too: the caller's "is this answer still wanted".
+        *audio* may still be arriving (LiveSound): it plays as it comes, and waits in
+        silence if the network falls behind. *alive* is checked every block too: the
+        caller's "is this answer still wanted". *on_start* runs once, when the first
+        block has gone out.
         """
-        audio = np.asarray(audio, np.float32).reshape(-1)
+        sound = audio if isinstance(audio, LiveSound) else LiveSound.of(audio, sr)
         self._stop.clear()
-        pos = 0
         done = threading.Event()
+        begun = threading.Event()
 
         def callback(out, n, _time, _status):
-            nonlocal pos
             if self._stop.is_set() or not alive():
                 out.fill(0)
                 raise _abort()
-            block = audio[pos : pos + n]
+            block = sound.read(n)
             out[: len(block), 0] = block * self.gain
             out[len(block) :, 0] = 0
-            pos += n
             self.level = (
                 float(np.sqrt(np.mean(block * block)) * 32768) if len(block) else 0.0
             )
-            if pos >= len(audio):
+            if len(block):
+                begun.set()
+            if sound.finished:
                 raise _complete()
 
         with self._lock:
             if self._stop.is_set() or not alive():
                 return False
             self.playing = True
+            told = False
             try:
                 self._stream = self._factory(sr, callback, done.set)
                 self._stream.start()
                 while not done.wait(0.01):
+                    if not told and begun.is_set():
+                        told = True
+                        on_start()
                     if self._stop.is_set() or not alive():
                         self._stream.abort()  # drops the buffer: silent within one block
                         break
