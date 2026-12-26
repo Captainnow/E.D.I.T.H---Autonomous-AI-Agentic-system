@@ -301,6 +301,7 @@ def test_one_moment_only_when_the_answer_is_slow(monkeypatch):
     from edith.live import prefs
 
     monkeypatch.setattr(prefs, "load", lambda: dict(prefs.DEFAULTS))
+    d._tls.cache_clear()  # cold SSL setup must not trigger a premature ack
     assert _brain(monkeypatch, wait=0.0) == []
     assert len(_brain(monkeypatch, wait=0.25)) == 1
     monkeypatch.setattr(prefs, "load", lambda: {**prefs.DEFAULTS, "quick_ack": False})

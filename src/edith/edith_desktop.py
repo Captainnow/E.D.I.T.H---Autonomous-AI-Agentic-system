@@ -670,11 +670,15 @@ class Brain:
         """The user talked over the answer: stop it and note that in the context."""
         self._interrupted = True
 
-    def _ack(self, gen: int) -> None:
+    def _ack(self, gen: int, answered: threading.Event) -> None:
         """The answer is slow to start (a task, a search): say so instead of dead air."""
         from edith.live import prefs
 
-        if gen == self.mouth.gen and prefs.load()["quick_ack"]:
+        if (
+            not answered.is_set()
+            and gen == self.mouth.gen
+            and prefs.load()["quick_ack"]
+        ):
             self._acks += 1
             self.mouth.aside(ACKS[self._acks % len(ACKS)])
 
@@ -689,11 +693,14 @@ class Brain:
             },
             *self.history[-12:],
         ]
+        from edith.live import latency
         from edith.live_voice.text import SentenceStream
 
         gen = self.mouth.gen
         full = ""
-        waiting = threading.Timer(ACK_AFTER_S, self._ack, args=(gen,))
+        verify = _tls()  # one-time SSL setup must not count as a slow answer
+        answered = threading.Event()
+        waiting = threading.Timer(ACK_AFTER_S, self._ack, args=(gen, answered))
         waiting.daemon = True
         waiting.start()
         pieces = SentenceStream()  # the first clause goes to the voice early
@@ -704,17 +711,16 @@ class Brain:
             with httpx.stream(
                 "POST",
                 f"{API}/v1/edith/reply/stream",
-                verify=_tls(),
+                verify=verify,
                 timeout=180,
                 json={"conversation_id": "desktop", "messages": messages},
             ) as r:
                 r.raise_for_status()
-                from edith.live import latency
-
                 for delta in r.iter_text():
                     if gen != self.mouth.gen:  # interrupted
                         break
                     if not full and delta.strip():
+                        answered.set()
                         waiting.cancel()
                         latency.mark("first_token")
                     full += delta
@@ -723,12 +729,13 @@ class Brain:
                             self.turn.speaking()
                         self.mouth.say(_persona(piece))
         except Exception as exc:
-            waiting.cancel()
             log.warning("Brain request failed: %s", exc)
             if not full:
                 full = "Sorry sir, I can't reach my brain right now."
                 pieces.feed(full + " ")
-        waiting.cancel()
+        finally:
+            answered.set()
+            waiting.cancel()
         if gen == self.mouth.gen:
             if rest := pieces.flush():
                 self.mouth.say(_persona(rest))
