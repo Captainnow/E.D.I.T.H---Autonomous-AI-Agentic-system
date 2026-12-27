@@ -243,12 +243,23 @@ def test_mp3_is_decoded_as_it_arrives():
 
 
 def test_short_lines_play_from_memory(monkeypatch):
+    import importlib.util
+
     calls = []
 
     async def edge(text, voice, out, alive):
         calls.append(text)
         out(np.ones(10, np.float32))
 
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.delenv("EDITH_FX", raising=False)
+    monkeypatch.setattr(
+        edith_voice.importlib.util,
+        "find_spec",
+        lambda name, *a, **k: (
+            object() if name == "av" else real_find_spec(name, *a, **k)
+        ),
+    )
     monkeypatch.setattr(edith_voice, "_edge_stream", edge)
     monkeypatch.setattr("edith.live_voice.tts_client.available", lambda: False)
     monkeypatch.setattr(edith_voice, "_LINES", type(edith_voice._LINES)())
