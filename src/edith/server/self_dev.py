@@ -726,6 +726,40 @@ def checklist() -> str:
 _health: dict[str, Any] = {}  # the last system check
 
 
+def _room(free: float, enough: float, trouble: float) -> float:
+    """100 with *enough* free, 0 at *trouble*, in between a straight line. Health is
+    "is anything wrong", not "how empty is the PC": a full-ish disk or a busy moment is
+    fine until it starts to hurt."""
+    return max(0.0, min(100.0, 100 * (free - trouble) / (enough - trouble)))
+
+
+def memory_users(limit: int = 3) -> list[tuple[str, float]]:
+    """The programs using the most memory, biggest first: (name, GB). All of EDITH's own
+    processes (server, voice, HUD) count as one, so she can't hide behind the others."""
+    import psutil
+
+    from edith.server.app_tracker import _NAMES
+
+    used: dict[str, float] = {}
+    for proc in psutil.process_iter(["name", "memory_info"]):
+        info = proc.info
+        if not info["name"] or info["memory_info"] is None:
+            continue
+        exe = info["name"].lower().removesuffix(".exe")
+        name = _NAMES.get(exe, info["name"].removesuffix(".exe"))
+        if exe in ("python", "pythonw", "node", "msedge", "edith"):
+            try:
+                line = " ".join(proc.cmdline()).lower()
+            except (psutil.Error, OSError):
+                line = ""
+            if "edith" in line or "e.d.i.t.h" in line:
+                name = "EDITH"
+        used[name] = used.get(name, 0.0) + info["memory_info"].rss / 2**30
+    system = {"System", "System Idle Process", "Registry", "Memory Compression"}
+    rows = [(n, gb) for n, gb in used.items() if n not in system]
+    return sorted(rows, key=lambda r: r[1], reverse=True)[:limit]
+
+
 def syscheck() -> str:
     """Score the PC and EDITH itself (0-100 each) and say the weakest spot."""
     import psutil
@@ -734,26 +768,31 @@ def syscheck() -> str:
 
     st = edith_brain.machine_stats(sample=0.5)
     items = [
-        ("CPU headroom", 100 - st["cpu"], f"{st['cpu']:.0f}% busy"),
+        ("CPU", _room(100 - st["cpu"], 30, 0), f"{st['cpu']:.0f}% busy"),
         (
-            "Memory free",
-            100 - 100 * st["ram_used"] / st["ram_total"],
+            "Memory",
+            _room(100 - 100 * st["ram_used"] / st["ram_total"], 25, 3),
             f"{st['ram_used']} of {st['ram_total']} GB used",
         ),
     ]
     if gpu := st.get("gpu"):
-        items.append(("GPU headroom", 100 - gpu["util"], f"{gpu['util']:.0f}% busy"))
+        items.append(
+            ("GPU", _room(100 - gpu["util"], 10, 0), f"{gpu['util']:.0f}% busy")
+        )
         items.append(
             (
-                "GPU mem free",
-                100 - 100 * gpu["vram_used"] / gpu["vram_total"],
+                "GPU memory",
+                _room(100 - 100 * gpu["vram_used"] / gpu["vram_total"], 10, 0),
                 f"{gpu['vram_used']} of {gpu['vram_total']} GB used",
             )
         )
     disk = psutil.disk_usage(Path.home().anchor)
-    items.append(("Disk free", 100 - disk.percent, f"{disk.free / 2**30:.0f} GB free"))
+    free_gb = disk.free / 2**30
+    items.append(("Disk", _room(free_gb, 20, 2), f"{free_gb:.0f} GB free"))
     if (bat := psutil.sensors_battery()) is not None:
-        items.append(("Battery", bat.percent, "charging" if bat.power_plugged else ""))
+        level = 100 if bat.power_plugged else _room(bat.percent, 30, 5)
+        plugged = ", charging" if bat.power_plugged else ""
+        items.append(("Battery", level, f"{bat.percent:.0f}% charged{plugged}"))
     try:  # check configured cloud API pool first, then OmniRoute if no direct keys
         score, detail = edith_brain.brain_health_summary()
         if score > 0:
@@ -787,6 +826,14 @@ def syscheck() -> str:
     _health.clear()
     _health.update(score=overall, items=scored, at=time.time())
     weak = min(scored, key=lambda i: i["score"])
+    memory = next(i for i in scored if i["name"] == "Memory")
+    if memory["score"] < 60:
+        try:
+            top = ", ".join(f"{n} {gb:.1f} GB" for n, gb in memory_users())
+        except Exception:  # a detail: never let it spoil the check
+            top = ""
+        if top:
+            memory["detail"] += f"; using the most: {top}"
     return (
         f"System check: {overall}% healthy across {len(scored)} checks. "
         + (

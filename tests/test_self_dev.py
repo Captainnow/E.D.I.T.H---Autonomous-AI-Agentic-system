@@ -131,7 +131,7 @@ def test_system_check_scores_and_never_reads_paths(monkeypatch):
     said = self_dev.syscheck()
     assert "% healthy" in said and "\\" not in said
     names = {i["name"]: i["score"] for i in self_dev._health["items"]}
-    assert names["CPU headroom"] == 80 and names["Memory free"] == 25
+    assert names["CPU"] == 100 and names["Memory"] == 100  # nothing is wrong
     assert names["Brain speed"] == 100
     self_dev._test.update(state="passed", done=20, failed=[], took=30, end=0)
     assert "\\" not in self_dev.test_line()

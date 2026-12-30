@@ -4094,7 +4094,9 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
 
     mine = {"task": False}
     try:
-        yield from _reply_events(conv, messages, mine)
+        from edith.server import talk
+
+        yield from talk.without_stock(_reply_events(conv, messages, mine))
     finally:
         if mine["task"]:
             task_runner.finish()

@@ -8,6 +8,7 @@ speakable() turns raw command output into something a person would say.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 HOW_TO_TALK = (
@@ -86,6 +87,69 @@ def turn_note(messages: list[dict[str, Any]], app: str = "") -> str:
     if not notes:
         return ""
     return " For this reply: " + "; ".join(notes) + ". Never mention these notes."
+
+
+# -- help-desk lines the model adds anyway --------------------------------------------------
+
+_STOCK = (
+    "what's next",
+    "what's on your mind",
+    "ready when you are",
+    "i'm ready when you are",
+    "how can i help",
+    "how can i help you",
+    "how can i help you today",
+    "how can i assist",
+    "how can i assist you",
+    "how can i assist you today",
+    "let me know if you need anything",
+    "let me know if you need anything else",
+    "what would you like to do next",
+    "what would you like to tackle first",
+)
+
+
+_STOCK += tuple(f"{line}, sir" for line in _STOCK)
+
+
+def _low(text: str) -> str:
+    return text.lower().replace("\u2019", "'").lstrip()
+
+
+def _is_stock(sentence: str) -> bool:
+    return _low(sentence).rstrip(".!? \n") in _STOCK
+
+
+def without_stock(items: Iterable[Any]) -> Iterator[Any]:
+    """The same stream without those lines. Only a sentence that is starting like one is
+    held back, so nothing else is delayed; a reply that is nothing but one is kept."""
+    held, starting, spoke = "", True, False
+    for item in items:
+        if not isinstance(item, str):
+            yield item
+            continue
+        out = ""
+        for ch in item:
+            if not starting:
+                out += ch
+                starting = ch in ".!?\n\u0964"
+                continue
+            if ch.isspace() and not held:
+                out += ch
+                continue
+            held += ch
+            ended = ch in ".!?\n\u0964"
+            if ended and _is_stock(held):
+                if not (spoke or out.strip()):
+                    out += held  # all she has said so far: better than silence
+                held = ""
+            elif not any(line.startswith(_low(held)) for line in _STOCK):
+                out, held, starting = out + held, "", ended
+        if out:
+            spoke = spoke or bool(out.strip())
+            yield out
+    if held.strip() and not (spoke and _is_stock(held)):
+        yield held
 
 
 # -- raw output, said out loud -------------------------------------------------------------

@@ -1126,6 +1126,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             )
         if name in ("desktop_type", "desktop_keys") and (moved := _switched_away()):
             return moved
+        if name in ("desktop_type", "desktop_keys"):
+            win = _window("")
+            front = win.Name if win is not None else ""
+            from edith.server.typing_gate import unasked
+
+            if why := unasked(name, args, said, front):
+                return why
         if name == "desktop_keys" and (held := _whatsapp_guard(args)):
             return held
         if name == "desktop_keys":

@@ -121,3 +121,32 @@ def test_her_voice_follows_the_words(monkeypatch):
     assert int(fast[:-1]) > 4 > int(slow[:-1]) and low == "-4Hz"
     monkeypatch.setenv("EDITH_EXPRESSIVE", "0")
     assert v.delivery("Did it work?") == ("+4%", "+0Hz")
+
+
+def spoken(*pieces):
+    return "".join(talk.without_stock(pieces)).strip()
+
+
+def test_help_desk_lines_are_dropped_wherever_the_stream_splits_them():
+    text = "Glad it helped. What\u2019s next, sir?"
+    assert spoken(text) == "Glad it helped."
+    assert spoken(*text) == "Glad it helped."  # one letter at a time
+    assert spoken(
+        "Saved. ", "Let me know if you need any", "thing else! ", "Rain later."
+    ) == ("Saved.  Rain later.")
+
+
+def test_real_sentences_that_start_the_same_are_kept():
+    for text in (
+        "What's next on your list is the report.",
+        "Done. How can I help Asha with the slides?",
+        "Ready when you are is a nice song.",
+        "3.5 GB is free",
+    ):
+        assert spoken(*text) == text
+    assert spoken("What's next?") == "What's next?"  # never silence
+
+
+def test_status_frames_pass_through():
+    frame = {"type": "effort", "level": "easy"}
+    assert list(talk.without_stock([frame, "Hi. ", "What's next?"])) == [frame, "Hi. "]
