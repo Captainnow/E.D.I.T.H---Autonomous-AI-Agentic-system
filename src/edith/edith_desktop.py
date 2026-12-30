@@ -244,23 +244,33 @@ def ensure_services() -> bool:
             port,
             HUD_PORT,
         )
-    # The server runs straight from EDITH's own Python: `edith gui` would start it
-    # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
-    # alone goes through `edith gui --no-server`.
+    # The server runs straight from EDITH's own Python, and hands out the window's page
+    # too when it is built. Without Node or with OmniRoute (whose fallback route needs
+    # Vite's proxy) the page comes from the developer server, `edith gui --no-server`.
+    from edith.server import hud_static
+
+    built = False
     if not _port_open(port):
-        log.info("Starting EDITH server")
+        built = (
+            not _uses_local_omniroute()
+            and not _port_open(HUD_PORT)
+            and hud_static.prepare(ROOT / "frontend")
+        )
+        env = {**os.environ, "EDITH_WINDOW_PORT": str(HUD_PORT) if built else ""}
+        log.info("Starting EDITH server%s", " with her window" if built else "")
         _CHILDREN.append(
             subprocess.Popen(
                 [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "edith.cli"]
                 + ["serve", "--port", str(port)],
                 cwd=ROOT,
+                env=env,
                 stdout=out,
                 stderr=out,
                 creationflags=NOWIN,
             )
         )
     _start_voice_server(out)
-    if not _is_hud(HUD_PORT):
+    if not built and not _is_hud(HUD_PORT):
         log.info("Starting EDITH HUD")
         _CHILDREN.append(
             subprocess.Popen(
@@ -1369,6 +1379,8 @@ def open_hud() -> None:
                     "--window-size=1280,820",
                     "--no-first-run",
                     "--no-default-browser-check",
+                    "--disable-extensions",  # memory and disk her window doesn't need
+                    "--disk-cache-size=52428800",
                 ],  # nosemgrep
                 creationflags=NOWIN,
             )

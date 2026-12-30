@@ -12,7 +12,7 @@ function Get-EdithProcs {
   Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and ($exe -contains $_.Name.ToLower()) -and $_.CommandLine -and
     # anything started from this folder, plus known leftovers elsewhere
-    ($_.CommandLine -like "*$root*" -or $_.CommandLine -match 'edith\.cli|edith_desktop|edith\.exe|openjarvis|jarvis(\.exe)?["\s]|omniroute') -and
+    ($_.CommandLine -like "*$root*" -or $_.CommandLine -match 'E\.D\.I\.T\.H|edith\.cli|edith_desktop|edith\.exe|openjarvis|jarvis(\.exe)?["\s]|omniroute') -and
     $_.CommandLine -notmatch 'Restart EDITH Clean'
   }
 }

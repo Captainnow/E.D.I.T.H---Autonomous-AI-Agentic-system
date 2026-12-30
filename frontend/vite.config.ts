@@ -23,6 +23,8 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      // EDITH's own window must show a new build at once, not a service worker's old copy.
+      disable: process.env.EDITH_DESKTOP === '1',
       registerType: 'autoUpdate',
       manifest: {
         name: 'EDITH',
