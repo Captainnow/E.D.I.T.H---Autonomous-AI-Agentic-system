@@ -1530,6 +1530,7 @@ class EdithApp:
         self._hud_seen = False
         self._hud_down_since = 0.0
         self._boot_at = 0.0
+        self._hud_reopened = False
         self.pilot = ""  # Pilot mode's status while it is on ("" = off)
         self.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
         self.conversing = False
@@ -1632,6 +1633,14 @@ class EdithApp:
                         self.shutdown()
                         return
                 elif self._boot_at and now - self._boot_at >= 120:
+                    if not self._hud_reopened:
+                        # A slow start: the window failed, or was closed while she was
+                        # still loading. She is ready now, so open it again before giving up.
+                        log.info("No EDITH window after 2 minutes; opening it again")
+                        self._hud_reopened = True
+                        self._boot_at = now
+                        open_hud()
+                        continue
                     log.info("EDITH interface did not become active; shutting down")
                     self.shutdown()
                     return
