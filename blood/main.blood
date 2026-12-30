@@ -1,0 +1,105 @@
+/// Answers one JSON question per line, so another program (or tools/compare.py) can use
+/// the ported rules: {"op": "risk", "text": "Send"} -> "1"
+namespace edith
+
+@derive(std.Json)
+struct Ask {
+    op: str
+    text: str
+    app: str = ""
+    n: u64 = 0
+    a: bool = false
+    b: bool = false
+    c: bool = false
+    list: Vec<str> = []
+}
+
+struct All {
+    turn: edith.turn.Rules
+    risk: edith.risk.Rules
+    speech: edith.speech.Rules
+    redact: edith.redact.Rules
+    instant: edith.instant.Rules
+}
+
+priv fn yes(b: bool) -> str { if b { "1" } else { "0" } }
+
+priv fn shown(i: Option<edith.instant.Intent>) -> str {
+    match i {
+        .None => "-"
+        .Some(.OpenUrl(s)) => "open_url|$s"
+        .Some(.Open(s)) => "open|$s"
+        .Some(.Type(s)) => "type|$s"
+        .Some(.Press(s)) => "press|$s"
+        .Some(.Scroll { down, amount }) => "scroll|${if down { "down" } else { "up" }}|$amount"
+        .Some(.Repeat { down, amount, half }) => "repeat|${if down { "down" } else { "up" }}|$amount|${yes(half)}"
+        .Some(.Click { right, count }) => "click|${if right { "right" } else { "left" }}|$count"
+    }
+}
+
+priv fn answer(all: All, q: Ask) -> str fails { regex.MatchLimitExceeded } {
+    match q.op {
+        "commits" => yes(edith.turn.commits(all.turn, q.text, q.n)?)
+        "interrupts" => yes(edith.turn.interrupts(all.turn, q.a, q.b, q.c, q.text)?)
+        "order" => match edith.turn.order(all.turn, q.text)? {
+            .Kill => "kill", .Sleep => "sleep", .Stop => "stop", .None => "none"
+        }
+        "risk" => yes(edith.risk.is_risky(all.risk, q.text))
+        "back" => yes(edith.risk.is_back_out(all.risk, q.text))
+        "strip" => edith.speech.strip_markdown(all.speech, q.text)?
+        "stream" => {
+            let st = edith.speech.Stream {}
+            let out: Vec<str> = []
+            for d in q.list { for p in move st.feed(all.speech, d)? { out.push(p) } }
+            out.push(st.flush(all.speech)?)
+            std.text.join(out, "¦")
+        }
+        "turn" => {
+            let t = edith.turn.Turn {}
+            let out = ""
+            let now: u64 = 0
+            for e in q.list {
+                now += 5000
+                match e {
+                    "woke" => t.woke(now)
+                    "committed" => t.committed()
+                    "speaking" => t.speaking()
+                    "done" => t.done(now)
+                    "interrupted" => t.interrupted(now)
+                    "standby" => t.standby()
+                    _ => { if t.tick(now, e == "you", e == "her") { out.push("!") } }
+                }
+                out.push(match t.state { .Standby => "S", .Listening => "L", .Working => "W", .Speaking => "T" })
+            }
+            "$out${t.interruptions}"
+        }
+        "redact" => edith.redact.redact(all.redact, q.text, q.list)
+        "instant" => {
+            let last: Option<edith.instant.Scrolled> =
+                if q.a { .Some(edith.instant.Scrolled { ago_ms: if q.c { 16000 } else { 1000 }, down: q.b, amount: q.n }) } else { .None }
+            shown(edith.instant.find(all.instant, q.text, last, q.app)?)
+        }
+        _ => "?"
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, regex.Refused, regex.MatchLimitExceeded } {
+    provide { std.sys.Host } {
+        let all = All {
+            turn: edith.turn.rules()?
+            risk: edith.risk.rules()?
+            speech: edith.speech.rules()?
+            redact: edith.redact.rules()?
+            instant: edith.instant.rules()?
+        }
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = std.bytes.Bytes.new()
+        for line in input.split("\n") {
+            if line.is_empty() { continue }
+            let q = std.json.decode<Ask>(line)?
+            out.push_str(std.json.encode(answer(all, q)?))
+            out.push_str("\n")
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+    }
+}

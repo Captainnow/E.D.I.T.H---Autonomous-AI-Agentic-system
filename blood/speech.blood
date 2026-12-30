@@ -1,0 +1,82 @@
+/// Text for the voice: strip markdown, and cut a token stream into speakable pieces.
+/// Port of live_voice/text.py.
+namespace edith.speech
+
+priv const MD_0: str = r##"```(?s:.)*?(```|$)"##
+priv const MD_1: str = r##"`([^`]*)`"##
+priv const MD_2: str = r##"!\[([^\]]*)\]\([^)]*\)"##
+priv const MD_3: str = r##"\[([^\]]+)\]\([^)]*\)"##
+priv const MD_4: str = r##"^\s{0,3}#{1,6}\s*"##
+priv const MD_5: str = r##"^\s*[-*+]\s+"##
+priv const MD_6: str = r##"^\s*\d+[.)]\s+"##
+priv const MD_7: str = r##"^\s*>\s?"##
+priv const MD_8: str = r##"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1"##
+priv const MD_9: str = r##"<think>(?s:.)*?(</think>|$)"##
+priv const MD_10: str = r##"[*#>~|]"##
+priv const MD_11: str = r##"\s+"##
+priv const SENTENCE: str = r##"^((?s:.)*?[.!?…।])(\s+)"##
+priv const CLAUSE: str = r##"^((?s:.){28,}?[,;:—])(\s+)"##
+
+pub struct Rules { md: Vec<regex.PcreMatcher>, sentence: regex.PcreMatcher, clause: regex.PcreMatcher }
+
+priv fn many_lines(p: str) -> str { "(?m)$p" }
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    let md: Vec<regex.PcreMatcher> = []
+    for p in [MD_0, MD_1, MD_2, MD_3, many_lines(MD_4), many_lines(MD_5), many_lines(MD_6), many_lines(MD_7), MD_8, MD_9, MD_10, MD_11] {
+        md.push(edith.py.compile(p, false)?)
+    }
+    Rules { md, sentence: edith.py.compile(SENTENCE, false)?, clause: edith.py.compile(CLAUSE, false)? }
+}
+
+pub fn strip_markdown(r: Rules, text: str) -> str fails { regex.MatchLimitExceeded } {
+    let s = text.clone()
+    for i in 0..r.md.len() {
+        // 1-3 keep the words inside, 4-7 drop the mark, 8 keeps what was emphasised
+        s = edith.py.sub(r.md[i], s) { move g =>
+            if i >= 1 && i <= 3 { g.get(1) } else if i >= 4 && i <= 7 { "" } else if i == 8 { g.get(2) } else { " " }
+        }?
+    }
+    edith.py.strip(s)
+}
+
+/// feed() what the model writes, get back pieces ready to speak, in order. The first
+/// piece may end at a comma, so she starts sooner.
+pub struct Stream { pending: str = "", first: bool = true }
+
+pub fn Stream.feed(mut st: Stream, r: Rules, delta: str) -> Vec<str> fails { regex.MatchLimitExceeded } {
+    st.pending.push(delta)
+    let out: Vec<str> = []
+    while true {
+        let m = edith.py.search(r.sentence, st.pending, 0)?
+        if m.is_none() && st.first { m = edith.py.search(r.clause, st.pending, 0)? }
+        let .Some(g) = m else { break }
+        let piece = strip_markdown(r, g.get(1))?
+        let rest = st.pending[g.end()..st.pending.len()].clone()
+        st.pending = rest
+        if !piece.is_empty() {
+            out.push(piece)
+            st.first = false
+        }
+    }
+    out
+}
+
+pub fn Stream.flush(mut st: Stream, r: Rules) -> str fails { regex.MatchLimitExceeded } {
+    let rest = strip_markdown(r, st.pending)?
+    st.pending = ""
+    rest
+}
+
+test "markdown is not read aloud" {
+    let r = rules()?
+    assert strip_markdown(r, "# Hi\n- **bold** [link](http://x.y) `code`")? == "Hi bold link code"
+}
+
+test "the first piece may end at a comma, later ones wait for the sentence" {
+    let r = rules()?
+    let st = Stream {}
+    assert st.feed(r, "Right away, sir, opening Chrome now, and ")? == ["Right away, sir, opening Chrome now,"]
+    assert st.feed(r, "then music, as you asked. ")? == ["and then music, as you asked."]
+    assert st.flush(r)? == ""
+}

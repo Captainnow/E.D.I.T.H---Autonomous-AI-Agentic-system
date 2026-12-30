@@ -1,0 +1,153 @@
+/// Turn-taking: when has the user finished, who may interrupt EDITH, and which words stop
+/// her or send her to sleep. Port of live_voice/{endpointing,standby,turn}.py,
+/// live/conversation.py and the phrases in server/kill_switch.py.
+namespace edith.turn
+
+pub const COMMIT_MS: u64 = 450
+pub const HOLD_MS: u64 = 1350
+pub const FOLLOW_UP_MS: u64 = 15000
+
+priv const UNFINISHED: str = r##"(?:\b(?:and|or|but|so|because|then|also|um+|uh+|er+|erm|hmm+|like|the|a|an|to|of|with|for|if|when|my|your|is|are|was|in|on|at|that|which|maybe|actually)|[,;:]|\.\.\.|…|-)\s*$"##
+priv const KILL: str = r##"^\W*((hey|hi|ok|okay)\W+)?(edith\W+)?(kill switch|emergency stop|stop (everything|all|it all|all tasks?|all of it|whatever you'?re doing)|cancel (everything|all( tasks)?|all of it)|abort( everything| all)?)(\W+(now|please|right now))*\W*$"##
+priv const STOP: str = r##"^\W*((hey\s+)?edith[\s,.!]+)?(stop|wait|hold on|enough|quiet|shut up|pause|cancel( that)?|never ?mind|ruko|bas|chup)([\s,.!]+(it|that|please|now|edith))*\W*$"##
+priv const SLEEP: str = r##"^\W*((ok(ay)?|alright|thanks|thank you|cool)[\s,.!]+)*((hey\s+)?edith[\s,.!]+)?(go to sleep|sleep( now)?|go to standby|standby|that'?s all( for now)?|that will be all|that'?s it for now|you can (rest|sleep|go)( now)?|stop listening|bye( bye)?|good ?bye|good ?night|dismissed|see you( later)?|talk (to you )?later|i'?m done( for now)?)([\s,.!]+(edith|sir|now|please|for now|thanks|thank you|bye))*\W*$"##
+
+pub struct Rules {
+    unfinished: regex.PcreMatcher
+    kill: regex.PcreMatcher
+    stop: regex.PcreMatcher
+    sleep: regex.PcreMatcher
+}
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    Rules {
+        unfinished: edith.py.compile(UNFINISHED, true)?
+        kill: edith.py.compile(KILL, true)?
+        stop: edith.py.compile(STOP, true)?
+        sleep: edith.py.compile(SLEEP, true)?
+    }
+}
+
+pub fn mid_thought(r: Rules, text: str) -> bool fails { regex.MatchLimitExceeded } {
+    let t = edith.py.strip(text)
+    if t.is_empty() { return true }
+    edith.py.found(r.unfinished, t)?
+}
+
+/// End the turn now (true), or wait for more speech?
+pub fn commits(r: Rules, text: str, silence_ms: u64) -> bool fails { regex.MatchLimitExceeded } {
+    if silence_ms < COMMIT_MS { return false }
+    if silence_ms >= HOLD_MS { return true }
+    !mid_thought(r, text)?
+}
+
+@derive(Copy, Eq, Show)
+pub enum Order { None, Stop, Sleep, Kill }
+
+pub fn order(r: Rules, said: str) -> Order fails { regex.MatchLimitExceeded } {
+    if said.is_empty() { return .None }
+    if edith.py.found(r.kill, said)? { return .Kill }
+    if edith.py.found(r.sleep, said)? { return .Sleep }
+    if edith.py.found(r.stop, said)? { return .Stop }
+    .None
+}
+
+/// Words made of a-z and apostrophes, as the interrupt rule counts them.
+priv fn plain_words(s: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    for ch in edith.py.lower(s).chars() {
+        let c: u32 = ch
+        let w = (c >= 'a' && c <= 'z') || c == '\''
+        if w && !inside { n += 1 }
+        inside = w
+    }
+    n
+}
+
+/// Should words heard while EDITH talks stop her? Her name always does; otherwise only
+/// while awake, with voice interrupt on, and only real words: a cough never cuts her off.
+pub fn interrupts(r: Rules, named: bool, awake: bool, by_voice: bool, words: str) -> bool fails { regex.MatchLimitExceeded } {
+    if named { return true }
+    if !(awake && by_voice) { return false }
+    if plain_words(words) >= 2 { return true }
+    !words.is_empty() && edith.py.found(r.stop, words)?
+}
+
+@derive(Copy, Eq, Show)
+pub enum State { Standby, Listening, Working, Speaking }
+
+/// Whose turn it is. Times are milliseconds from any steady clock. The quiet clock never
+/// runs while you speak, she speaks, or a task runs.
+@derive(Copy, Eq, Show)
+pub struct Turn {
+    state: State = State.Standby
+    executing: bool = false
+    interruptions: u64 = 0
+    armed: bool = false
+    quiet_since: u64 = 0
+    window: u64 = FOLLOW_UP_MS
+}
+
+priv fn listen(mut t: Turn, now: u64) {
+    t.armed = true
+    t.quiet_since = now
+    t.state = .Listening
+}
+
+pub fn Turn.woke(mut t: Turn, now: u64) { listen(mut t, now) }
+pub fn Turn.committed(mut t: Turn) { t.executing = true; t.state = .Working }
+pub fn Turn.speaking(mut t: Turn) { t.state = .Speaking }
+pub fn Turn.done(mut t: Turn, now: u64) { t.executing = false; listen(mut t, now) }
+pub fn Turn.interrupted(mut t: Turn, now: u64) { t.interruptions += 1; listen(mut t, now) }
+pub fn Turn.standby(mut t: Turn) { t.armed = false; t.executing = false; t.state = .Standby }
+
+/// True once, when the quiet has lasted the whole window and she goes to standby.
+pub fn Turn.tick(mut t: Turn, now: u64, user_speaking: bool, edith_speaking: bool) -> bool {
+    if t.state == .Standby { return false }
+    if user_speaking || edith_speaking || t.executing {
+        t.quiet_since = now
+        return false
+    }
+    if t.armed && now - t.quiet_since >= t.window {
+        t.armed = false
+        t.state = .Standby
+        return true
+    }
+    false
+}
+
+test "finished sentences end the turn, unfinished ones wait" {
+    let r = rules()?
+    assert commits(r, "open Chrome", 500)?
+    assert !commits(r, "open Chrome and", 500)?
+    assert commits(r, "open Chrome and", 1400)?
+    assert !commits(r, "open Chrome", 400)?
+}
+
+test "stop everything is a kill, not a stop" {
+    let r = rules()?
+    assert order(r, "Edith, stop everything now!")? == .Kill
+    assert order(r, "stop")? == .Stop
+    assert order(r, "ok thanks, that's all")? == .Sleep
+    assert order(r, "stop the music at ten")? == .None
+}
+
+test "a cough never interrupts, a stop word does" {
+    let r = rules()?
+    assert !interrupts(r, false, true, true, "mm")?
+    assert interrupts(r, false, true, true, "stop")?
+    assert !interrupts(r, false, false, true, "open the door")?
+}
+
+test "only real silence ends the conversation" {
+    let t = Turn {}
+    t.woke(0)
+    t.committed()
+    assert !t.tick(60000, false, false)
+    t.done(60000)
+    assert !t.tick(74999, false, false)
+    assert t.tick(75000, false, false)
+    assert t.state == .Standby
+    assert !t.tick(99999, false, false)
+}

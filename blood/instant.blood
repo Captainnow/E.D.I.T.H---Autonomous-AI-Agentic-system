@@ -1,0 +1,375 @@
+/// Everyday requests ("scroll down", "next tab", "open notepad") matched without asking a
+/// model. Anything unclear is left for the brain. Port of live/instant.py, adapted there
+/// from Freefall (MIT).
+namespace edith.instant
+
+pub const REPEAT_WINDOW_MS: u64 = 15000
+pub const PAGE_NOTCHES: u64 = 8
+priv const MAX_TYPE: u64 = 500
+priv const MAX_OPEN: u64 = 60
+
+priv const OPEN_ANY: str = r##"^open\s+(.+)$"##
+priv const TASKY: str = r##"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]"##
+priv const ARTICLE: str = r##"^(a|an|the|my|some|this|that|new)\b"##
+priv const OPEN_NAME: str = r##"^[\w .'&+~/-]+$"##
+priv const POLITE: str = r##"^(?:please\s+|hey\s+edith[,\s]+|edith[,\s]+|can\s+you\s+|could\s+you\s+)+"##
+priv const PLEASE_SUFFIX: str = r##"\s+please[.!]*$"##
+priv const SCROLL: str = r##"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$"##
+priv const PAGE_SCROLL: str = r##"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?(?:(half)\s+(?:a\s+|of\s+a\s+)?|(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)(?:page|screen)s?$"##
+priv const PAGE_KEY: str = r##"^page\s+(up|down)$"##
+priv const ANOTHER_PAGE: str = r##"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$"##
+priv const TAB: str = r##"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$"##
+priv const ZOOM: str = r##"^zoom\s+(in|out)$"##
+priv const CLICK: str = r##"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$"##
+priv const REPEAT: str = r##"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$"##
+priv const BROWSER_FAMILY: str = r##"^(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)(?:\s.*)?$"##
+priv const BARE_DOMAIN: str = r##"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?:[/?#][^\s]*)?$"##
+priv const KEY_FIND: str = r##"^(?:find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?|search\s+(?:on\s+)?(?:this|the)\s+page|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina)$"##
+priv const KEY_BACK: str = r##"^(?:(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar)$"##
+priv const KEY_FORWARD: str = r##"^(?:go\s+forward|(?:ir\s+)?adelante|avanzar)$"##
+priv const KEY_RELOAD: str = r##"^(?:(?:reload|refresh)(?:\s+(?:the|this)\s+page)?|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?)$"##
+priv const KEY_NEW_TAB: str = r##"^(?:(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a)$"##
+priv const KEY_UNDO: str = r##"^(?:undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?)$"##
+
+pub struct Rules {
+    open_any: regex.PcreMatcher
+    tasky: regex.PcreMatcher
+    article: regex.PcreMatcher
+    open_name: regex.PcreMatcher
+    polite: regex.PcreMatcher
+    please_suffix: regex.PcreMatcher
+    scroll: regex.PcreMatcher
+    page_scroll: regex.PcreMatcher
+    page_key: regex.PcreMatcher
+    another_page: regex.PcreMatcher
+    tab: regex.PcreMatcher
+    zoom: regex.PcreMatcher
+    click: regex.PcreMatcher
+    repeat: regex.PcreMatcher
+    browser_family: regex.PcreMatcher
+    bare_domain: regex.PcreMatcher
+    shortcuts: Vec<regex.PcreMatcher>
+    printable: regex.PcreMatcher
+    digit: regex.PcreMatcher
+}
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    let shortcuts: Vec<regex.PcreMatcher> = []
+    for p in [KEY_FIND, KEY_BACK, KEY_FORWARD, KEY_RELOAD, KEY_NEW_TAB, KEY_UNDO] { shortcuts.push(edith.py.compile(p, true)?) }
+    Rules {
+        open_any: edith.py.compile(OPEN_ANY, true)?
+        tasky: edith.py.compile(TASKY, true)?
+        article: edith.py.compile(ARTICLE, true)?
+        open_name: edith.py.compile(OPEN_NAME, true)?
+        polite: edith.py.compile(POLITE, true)?
+        please_suffix: edith.py.compile(PLEASE_SUFFIX, true)?
+        scroll: edith.py.compile(SCROLL, true)?
+        page_scroll: edith.py.compile(PAGE_SCROLL, true)?
+        page_key: edith.py.compile(PAGE_KEY, true)?
+        another_page: edith.py.compile(ANOTHER_PAGE, true)?
+        tab: edith.py.compile(TAB, true)?
+        zoom: edith.py.compile(ZOOM, true)?
+        click: edith.py.compile(CLICK, true)?
+        repeat: edith.py.compile(REPEAT, true)?
+        browser_family: edith.py.compile(BROWSER_FAMILY, false)?
+        bare_domain: edith.py.compile(BARE_DOMAIN, true)?
+        shortcuts
+        printable: edith.py.compile(r"^(?:[^\p{C}\p{Z}]| )*$", false)?
+        digit: edith.py.digits()?
+    }
+}
+
+pub enum Intent {
+    OpenUrl(str)
+    Open(str)
+    Type(str)
+    Press(str)
+    Scroll { down: bool, amount: u64 }
+    Repeat { down: bool, amount: u64, half: bool }
+    Click { right: bool, count: u64 }
+}
+
+/// The last scroll in this conversation, so "again" works for 15 seconds.
+@derive(Copy)
+pub struct Scrolled { ago_ms: u64, down: bool, amount: u64 }
+
+priv fn one_of(s: str, words: str) -> bool {
+    !s.is_empty() && !s.contains("|") && "|$words|".contains("|$s|")
+}
+
+priv const BROWSERS: str = "chrome|msedge|edge|arc|orion|zen|zen browser|duckduckgo|librewolf|tor browser|mullvad browser|waterfox|floorp|vivaldi|sigmaos|dia|comet|thorium|yandex|whale|naver whale|epiphany|gnome web|konqueror"
+priv const TLDS: str = "com|org|net|edu|gov|io|ai|dev|app|co|me|us|uk|in|de|fr|jp|gg|tv|xyz|info|biz|tech|cloud|sh|to|fm|ly"
+
+priv fn after_last(s: str, mark: str) -> str {
+    let at = s.rfind(mark) catch { NotFound => { return s.clone() } }
+    s[at + mark.len()..s.len()].clone()
+}
+
+pub fn is_browser(r: Rules, app: str) -> bool fails { regex.MatchLimitExceeded } {
+    let name = edith.py.lower(edith.py.strip(app))
+    if name.ends_with(".exe") { name = edith.py.strip(name[0..name.len() - 4]) }
+    let tail = edith.py.strip(after_last(after_last(name, " - "), " — "))
+    one_of(name, BROWSERS) || one_of(tail, BROWSERS)
+        || edith.py.found(r.browser_family, name)? || edith.py.found(r.browser_family, tail)?
+}
+
+priv fn quoted(text: str) -> Option<str> {
+    let s = edith.py.strip(text)
+    let cs = edith.py.chars(s)
+    if cs.len() < 2 { return .None }
+    let a: u32 = cs[0]
+    let z: u32 = cs[cs.len() - 1]
+    if (a == z && (a == '"' || a == '\'')) || (a == 0x201c && z == 0x201d) {
+        return .Some(edith.py.text_of(cs.view_of()[1..cs.len() - 1]))
+    }
+    .None
+}
+
+priv fn bare_link(r: Rules, target: str) -> Option<str> fails { regex.MatchLimitExceeded } {
+    let s = edith.py.strip(target)
+    if s.is_empty() || edith.py.has_space(s) { return .None }
+    if s.starts_with("https://") || s.starts_with("http://") { return .Some(s) }
+    if edith.py.search(r.bare_domain, s, 0)? is .Some(g) {
+        if one_of(edith.py.lower(g.get(1)), TLDS) { return .Some("https://$s") }
+    }
+    .None
+}
+
+priv fn modifier(p: str) -> Option<str> {
+    match p {
+        "ctrl" | "control" | "cmd" | "command" => .Some("ctrl")
+        "alt" | "option" => .Some("alt")
+        "shift" => .Some("shift")
+        "win" | "windows" | "super" | "meta" => .Some("win")
+        _ => .None
+    }
+}
+
+priv fn key(p: str) -> Option<str> {
+    match p {
+        "return" => .Some("enter")
+        "escape" => .Some("esc")
+        "del" => .Some("delete")
+        "pgup" => .Some("pageup")
+        "pgdn" => .Some("pagedown")
+        "plus" => .Some("=")
+        "minus" => .Some("-")
+        _ => {
+            if one_of(p, "enter|esc|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown|f1|f2|f3|f4|f5|f6|f7|f8|f9|f10|f11|f12") {
+                return .Some(p.clone())
+            }
+            if p.len() != 1 { return .None }
+            let b = p.byte(0)
+            let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || "=-[]/.,;".contains(p)
+            if plain { .Some(p.clone()) } else { .None }
+        }
+    }
+}
+
+/// "control shift t" -> "ctrl+shift+t". Nothing for a chord that isn't safe to press.
+pub fn chord(raw: str) -> Option<str> {
+    let parts: Vec<str> = []
+    let cur = ""
+    for c in raw.chars() {
+        let u: u32 = c
+        if edith.py.is_space(c) || u == '+' || u == '-' {
+            if !cur.is_empty() { parts.push(edith.py.lower(cur)) }
+            cur = ""
+        } else { cur.push_char(c) }
+    }
+    if !cur.is_empty() { parts.push(edith.py.lower(cur)) }
+    if parts.is_empty() || parts.len() > 4 { return .None }
+    let out = ""
+    for i in 0..parts.len() - 1 {
+        let .Some(m) = modifier(parts[i]) else { return .None }
+        if "+$out".contains("+$m+") { return .None }
+        out.push(m)
+        out.push("+")
+    }
+    let .Some(k) = key(parts[parts.len() - 1]) else { return .None }
+    out.push(k)
+    if out == "ctrl+alt+delete" || out == "win+l" { return .None }
+    .Some(out)
+}
+
+priv fn count_of(r: Rules, s: str) -> u64 {
+    match s {
+        "a" | "one" => 1
+        "two" => 2
+        "three" => 3
+        "four" => 4
+        "five" => 5
+        _ => edith.py.number(r.digit, s)
+    }
+}
+
+priv fn last_page(last: Option<Scrolled>) -> Intent {
+    if last is .Some(l) {
+        if l.ago_ms <= REPEAT_WINDOW_MS { return .Scroll { down: l.down, amount: l.amount } }
+    }
+    .Scroll { down: true, amount: PAGE_NOTCHES }
+}
+
+/// round(n / 2) the way Python does: a half goes to the even number.
+priv fn half(n: u64) -> u64 { if n % 4 == 3 { n / 2 + 1 } else { n / 2 } }
+
+priv fn typed(r: Rules, rest: str) -> Option<Intent> fails { regex.MatchLimitExceeded } {
+    let body = rest.clone()
+    match quoted(rest) {
+        .Some(q) => body = q
+        .None => {
+            if edith.py.found(r.article, rest)? || edith.py.found(r.tasky, rest)? { return .None }
+        }
+    }
+    if body.is_empty() || edith.py.count(body) > MAX_TYPE || !edith.py.found(r.printable, body)? { return .None }
+    .Some(.Type(body))
+}
+
+priv fn drop_ending(s: str) -> str {
+    for w in ["app", "application", "folder"] {
+        let n = w.len()
+        if s.len() > n && s.is_char_boundary(s.len() - n) {
+            let head = s[0..s.len() - n]
+            let trimmed = edith.py.rstrip(head)
+            if edith.py.lower(s[s.len() - n..s.len()]) == w && trimmed.len() < head.len() { return trimmed }
+        }
+    }
+    s.clone()
+}
+
+priv fn opened(r: Rules, rest: str) -> Option<Intent> fails { regex.MatchLimitExceeded } {
+    let name = rest.clone()
+    for w in ["the", "my"] {
+        if name.len() > 3 && name.is_char_boundary(w.len()) && edith.py.lower(name[0..w.len()]) == w {
+            let after = name[w.len()..name.len()]
+            let cut = edith.py.strip(after)
+            if cut.len() < after.len() {
+                name = cut
+                break
+            }
+        }
+    }
+    name = edith.py.strip(drop_ending(name))
+    if name.is_empty() || edith.py.count(name) > MAX_OPEN || edith.py.word_count(name) > 4 { return .None }
+    if !edith.py.found(r.open_name, name)? || edith.py.found(r.article, name)? || edith.py.found(r.tasky, name)? { return .None }
+    if one_of(edith.py.lower(name), "tab|window|it|this|that|up|a new tab|new tab") { return .None }
+    .Some(.Open(name))
+}
+
+priv fn shortcut(i: u64) -> str {
+    match i { 0 => "ctrl+f", 1 => "alt+left", 2 => "alt+right", 3 => "ctrl+r", 4 => "ctrl+t", _ => "ctrl+z" }
+}
+
+/// *app*: the program in front ("" if unknown). Find, back, forward, reload and new tab
+/// only fire in a known browser.
+pub fn find(r: Rules, text: str, last: Option<Scrolled>, app: str) -> Option<Intent> fails { regex.MatchLimitExceeded } {
+    let request = edith.py.strip(text)
+    if request.contains("\n") || edith.py.count(text) > MAX_TYPE + 16 { return .None }
+    if edith.py.search(r.polite, request, 0)? is .Some(g) { request = request[g.end()..request.len()].clone() }
+    if edith.py.search(r.please_suffix, request, 0)? is .Some(g) {
+        request = edith.py.rstrip(request[0..g.start()])
+        if request.ends_with(",") { request = request[0..request.len() - 1].clone() }
+    }
+
+    if edith.py.search(r.open_any, request, 0)? is .Some(g) {
+        let rest = edith.py.strip(g.get(1))
+        let q = quoted(rest)
+        let was_quoted = q.is_some()
+        let candidate = q ?? rest
+        if was_quoted || !edith.py.has_space(candidate) {
+            if bare_link(r, candidate)? is .Some(link) { return .Some(.OpenUrl(link)) }
+            let bare = !candidate.contains("/") && !candidate.contains("#") && !candidate.contains("?")
+            if !was_quoted && bare && candidate.ends_with(".") {
+                if bare_link(r, candidate[0..candidate.len() - 1])? is .Some(link) { return .Some(.OpenUrl(link)) }
+            }
+        }
+    }
+
+    let s = request.replace("’", "'")
+    while s.ends_with(" ") || s.ends_with(".") || s.ends_with("!") { s = s[0..s.len() - 1].clone() }
+    s = edith.py.strip(s)
+    if s.is_empty() { return .None }
+    let low = edith.py.lower(s)
+    let cs = edith.py.chars(s)
+    let cut: u64 = 0
+    while cut < cs.len() && !edith.py.is_space(cs[cut]) { cut += 1 }
+    let verb = edith.py.lower(edith.py.text_of(cs.view_of()[0..cut]))
+    let rest = edith.py.strip(edith.py.text_of(cs.view_of()[cut..cs.len()]))
+
+    let has_quote = false
+    for q in ["\"", "'", "“", "”", "‘", "«", "»"] { if s.contains(q) { has_quote = true } }
+    if !has_quote {
+        let n = edith.norm.nfc(low)
+        while n.starts_with("¡") || n.starts_with("¿") { n = n[2..n.len()].clone() }
+        n = edith.py.strip(n)
+        for i in 0..r.shortcuts.len() {
+            if edith.py.found(r.shortcuts[i], n)? {
+                if i < 5 && !is_browser(r, app)? { return .None }
+                return .Some(.Press(shortcut(i)))
+            }
+        }
+    }
+
+    if verb == "type" && !rest.is_empty() { return typed(r, rest)? }
+    if verb == "open" && !rest.is_empty() { return opened(r, rest)? }
+
+    if edith.py.search(r.scroll, low, 0)? is .Some(g) {
+        let amount: u64 = 3
+        if g.has(2) {
+            amount = edith.py.number(r.digit, g.get(2))
+            if amount < 1 || amount > 30 { return .None }
+        } else if g.has(3) {
+            let how = g.get(3)
+            if how.contains("lot") { amount = 8 } else if how.contains("bit") || how.contains("little") { amount = 1 }
+        }
+        return .Some(.Scroll { down: g.get(1) == "down", amount })
+    }
+    if edith.py.search(r.page_scroll, low, 0)? is .Some(g) {
+        let down = g.get(1) == "down"
+        if g.has(2) { return .Some(.Scroll { down, amount: PAGE_NOTCHES / 2 }) }
+        let pages = count_of(r, g.get(3))
+        if pages < 1 || pages > 10 { return .None }
+        return .Some(.Scroll { down, amount: pages * PAGE_NOTCHES })
+    }
+    if edith.py.search(r.page_key, low, 0)? is .Some(g) {
+        return .Some(.Scroll { down: g.get(1) == "down", amount: PAGE_NOTCHES })
+    }
+    if edith.py.found(r.another_page, low)? { return .Some(last_page(last)) }
+    if edith.py.search(r.tab, low, 0)? is .Some(g) {
+        return .Some(.Press(if g.get(1) == "next" { "ctrl+tab" } else { "ctrl+shift+tab" }))
+    }
+    if edith.py.search(r.zoom, low, 0)? is .Some(g) {
+        return .Some(.Press(if g.get(1) == "in" { "ctrl+=" } else { "ctrl+-" }))
+    }
+    if verb == "press" && !rest.is_empty() {
+        if chord(rest) is .Some(k) { return .Some(.Press(k)) }
+        return .None
+    }
+    if edith.py.search(r.click, low, 0)? is .Some(g) {
+        let kind = g.get(1)
+        return .Some(.Click { right: kind == "right", count: if kind == "double" { 2 } else { 1 } })
+    }
+    if edith.py.search(r.repeat, low, 0)? is .Some(g) {
+        let .Some(l) = last else { return .None }
+        if l.ago_ms > REPEAT_WINDOW_MS { return .None }
+        let less = g.has(2)
+        let amount = if less { half(l.amount) } else { l.amount }
+        return .Some(.Repeat { down: l.down, amount: if amount < 1 { 1 } else { amount }, half: less })
+    }
+    .None
+}
+
+test "everyday requests need no model" {
+    let r = rules()?
+    assert find(r, "Edith, open notepad please", .None, "")? is .Some(.Open(n)) && n == "notepad"
+    assert find(r, "open github.com.", .None, "")? is .Some(.OpenUrl(u)) && u == "https://github.com"
+    assert find(r, "go back", .None, "Inbox - Google Chrome")? is .Some(.Press(k)) && k == "alt+left"
+    assert find(r, "go back", .None, "notepad.exe")?.is_none()
+    assert find(r, "open chrome and play music", .None, "")?.is_none()
+}
+
+test "some chords are never pressed" {
+    assert chord("control shift t") is .Some(k) && k == "ctrl+shift+t"
+    assert chord("ctrl alt delete").is_none()
+    assert chord("windows l").is_none()
+}

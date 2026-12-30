@@ -1,0 +1,135 @@
+/// Does this button or request do something that can't be undone, or touch a password?
+/// Port of live/risk_gate.py, adapted there from Freefall (MIT). No network, and it sees
+/// through fullwidth letters, invisible characters and Cyrillic or Greek lookalikes.
+namespace edith.risk
+
+priv const RISKY: str = r##"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?(?:trash|recycle)|permanently|uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*(?:in|out)|log(?:s|ging)?[\s-]*(?:in|out)|logins?|resend(?:s|ing)?|cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b"##
+priv const BACKS_OUT: str = r##"^(cancel|no|not now|don['\u2019]?t\b.*|keep\b.*|close|back|dismiss|never mind|cancelar|cerrar|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$"##
+priv const RISKY_I18N: str = r##"\b(envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|pagando|pagos|comprando|contraseñas|suprime|suprimiendo|envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|connectez-vous|désabonnez-vous|sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|kennwörter|entferne|anmeldung|envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|comprando|senhas|remover|removendo|отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка)\b"##
+priv const RISKY_I18N_PLAIN: str = r##"أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|發送|刪除|購買|轉帳|密碼|取消訂閱|送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|注文する|注文を確定|注文確定|消去|보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"##
+priv const _INVISIBLE: str = r##"[\x{ad}\x{34f}\x{61c}ᅟᅠ឴឵᠋-᠏\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}ㅤ︀-️\x{feff}ﾠ]"##
+priv const _MARKED_SAFE: str = r##"\bpagó\b"##
+
+pub struct Rules {
+    risky: regex.PcreMatcher
+    i18n: regex.PcreMatcher
+    plain: regex.PcreMatcher
+    backs_out: regex.PcreMatcher
+    invisible: regex.PcreMatcher
+    marked_safe: regex.PcreMatcher
+    tables: edith.norm.Tables
+}
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    Rules {
+        risky: edith.py.compile(RISKY, true)?
+        i18n: edith.py.compile(RISKY_I18N, true)?
+        plain: edith.py.compile(RISKY_I18N_PLAIN, false)?
+        backs_out: edith.py.compile(BACKS_OUT, true)?
+        invisible: edith.py.compile(_INVISIBLE, false)?
+        marked_safe: edith.py.compile(_MARKED_SAFE, false)?
+        tables: edith.norm.tables()
+    }
+}
+
+priv fn lookalike(c: std.text.Char) -> std.text.Char {
+    let u: u32 = c
+    match u {
+        0x430 => 'a'
+        0x432 => 'b'
+        0x435 => 'e'
+        0x451 => 'e'
+        0x437 => '3'
+        0x456 => 'i'
+        0x457 => 'i'
+        0x458 => 'j'
+        0x43a => 'k'
+        0x43c => 'm'
+        0x43d => 'h'
+        0x43e => 'o'
+        0x440 => 'p'
+        0x441 => 'c'
+        0x442 => 't'
+        0x443 => 'y'
+        0x445 => 'x'
+        0x455 => 's'
+        0x501 => 'd'
+        0x51b => 'q'
+        0x51d => 'w'
+        0x4bb => 'h'
+        0x4cf => 'l'
+        0x3b1 => 'a'
+        0x3b2 => 'b'
+        0x3b5 => 'e'
+        0x3b7 => 'n'
+        0x3b9 => 'i'
+        0x3ba => 'k'
+        0x3bd => 'v'
+        0x3bf => 'o'
+        0x3c1 => 'p'
+        0x3c4 => 't'
+        0x3c5 => 'u'
+        0x3c7 => 'x'
+        0x3f2 => 'c'
+        0x3f3 => 'j'
+        _ => c
+    }
+}
+
+priv fn unmasked(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(lookalike(c)) }
+    out
+}
+
+priv fn normalized(r: Rules, text: str) -> str fails { regex.MatchLimitExceeded } {
+    let folded = edith.norm.nfkc(r.tables, text)
+    let seen = edith.py.sub(r.invisible, folded) { move _g => "" }?
+    edith.norm.casefold(r.tables, seen)
+}
+
+priv fn hit(r: Rules, s: str) -> bool fails { regex.MatchLimitExceeded } {
+    edith.py.found(r.risky, s)? || edith.py.found(r.i18n, s)? || edith.py.found(r.plain, s)?
+}
+
+priv fn any_reading(r: Rules, text: str) -> bool fails { regex.MatchLimitExceeded } {
+    let n = normalized(r, text)?
+    let s = edith.norm.without_marks(edith.py.sub(r.marked_safe, n) { move _g => "" }?)
+    hit(r, n)? || hit(r, s)? || hit(r, unmasked(n))? || hit(r, unmasked(s))?
+}
+
+/// If the check can't finish, the answer is yes: ask the user first.
+pub fn is_risky(r: Rules, text: str) -> bool {
+    if text.is_empty() { return false }
+    any_reading(r, text) catch { regex.MatchLimitExceeded { .. } => true }
+}
+
+/// A button that only cancels or closes. Never true for a risky label.
+pub fn is_back_out(r: Rules, label: str) -> bool {
+    if label.is_empty() { return false }
+    let n = normalized(r, label) catch { regex.MatchLimitExceeded { .. } => { return false } }
+    let clean = edith.py.strip(n)
+    if is_risky(r, clean) { return false }
+    edith.py.found(r.backs_out, clean) catch { regex.MatchLimitExceeded { .. } => false }
+}
+
+test "sending, paying and deleting need a yes" {
+    let r = rules()?
+    for s in ["Send", "Delete forever", "Pay now", "भेजें", "अभी भुगतान करें", "enviar", "削除"] {
+        assert is_risky(r, s)
+    }
+    for s in ["Open", "Play", "Next page", ""] { assert !is_risky(r, s) }
+}
+
+test "disguises don't work" {
+    let r = rules()?
+    assert is_risky(r, "Ｓｅｎｄ")
+    assert is_risky(r, "S\u{200b}end")
+    assert is_risky(r, "\u{405}\u{435}nd")
+}
+
+test "cancel is safe unless it cancels something you pay for" {
+    let r = rules()?
+    assert is_back_out(r, " Cancel ")
+    assert !is_back_out(r, "Cancel my subscription")
+}

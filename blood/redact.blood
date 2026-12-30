@@ -1,0 +1,87 @@
+/// Hides keys, tokens, card numbers, codes and passwords before anything reaches a cloud
+/// model or the action log. Port of _py/server/edith_safety.py.
+namespace edith.redact
+
+pub const HIDDEN: str = "[hidden]"
+
+priv const SECRET_0: str = r##"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.)*?(-----END [A-Z ]*PRIVATE KEY-----|$)"##
+priv const SECRET_1: str = r##"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"##
+priv const SECRET_2: str = r##"\bnvapi-[A-Za-z0-9_-]{20,}"##
+priv const SECRET_3: str = r##"\brm-[A-Za-z0-9_-]{16,}"##
+priv const SECRET_4: str = r##"\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}"##
+priv const SECRET_5: str = r##"\bAKIA[0-9A-Z]{16}\b"##
+priv const SECRET_6: str = r##"\bAIza[0-9A-Za-z_-]{35}\b"##
+priv const SECRET_7: str = r##"\bxox[abpr]-[A-Za-z0-9-]{10,}"##
+priv const SECRET_8: str = r##"\b\d{8,10}:AA[A-Za-z0-9_-]{30,}"##
+priv const SECRET_9: str = r##"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"##
+priv const LABELLED: str = r##"\b(password|passcode|passwd|pwd|pin|cvv|cvc|secret|api[ _-]?key|access[ _-]?token|auth[ _-]?token)(\s*(?:is|:|=|-)\s*)(\S+)"##
+priv const OTP: str = r##"\b(otp|one[- ]time|verification|security|login|sign[- ]?in|auth\w*|confirmation)\b([^.\n\d]{0,40}?)\b(\d{4,8})\b"##
+priv const CARD: str = r##"\b(?:\d[ -]?){12,18}\d\b"##
+
+pub struct Rules {
+    secrets: Vec<regex.PcreMatcher>
+    labelled: regex.PcreMatcher
+    otp: regex.PcreMatcher
+    card: regex.PcreMatcher
+    digit: regex.PcreMatcher
+}
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    let secrets: Vec<regex.PcreMatcher> = []
+    for p in [SECRET_0, SECRET_1, SECRET_2, SECRET_3, SECRET_4, SECRET_5, SECRET_6, SECRET_7, SECRET_8, SECRET_9] {
+        secrets.push(edith.py.compile(p, false)?)
+    }
+    Rules {
+        secrets
+        labelled: edith.py.compile(LABELLED, true)?
+        otp: edith.py.compile(OTP, true)?
+        card: edith.py.compile(CARD, false)?
+        digit: edith.py.digits()?
+    }
+}
+
+priv fn is_card(r: Rules, s: str) -> bool {
+    let ds: Vec<u64> = []
+    for c in s.chars() {
+        if edith.py.digit(r.digit, c) is .Some(d) { ds.push(d) }
+    }
+    if ds.len() < 13 || ds.len() > 19 { return false }
+    let total: u64 = 0
+    for i in 0..ds.len() {
+        let d = ds[ds.len() - 1 - i]
+        total += if i % 2 == 0 { d } else if d > 4 { d * 2 - 9 } else { d * 2 }
+    }
+    total % 10 == 0
+}
+
+priv fn hide(r: Rules, text: str, own: [str]) -> str fails { regex.MatchLimitExceeded } {
+    let s = text.clone()
+    for v in own { s = s.replace(v, HIDDEN) }
+    for i in 0..r.secrets.len() { s = edith.py.sub(r.secrets[i], s) { move _g => HIDDEN }? }
+    s = edith.py.sub(r.labelled, s) { move g => "${g.get(1)}${g.get(2)}$HIDDEN" }?
+    s = edith.py.sub(r.otp, s) { move g => "${g.get(1)}${g.get(2)}$HIDDEN" }?
+    edith.py.sub(r.card, s) { move g => if is_card(r, g.get(0)) { HIDDEN } else { g.get(0) } }?
+}
+
+/// *own*: this PC's own secret values, longest first. If the check can't finish, all of
+/// the text is hidden: a leak is worse than a missing answer.
+pub fn redact(r: Rules, text: str, own: [str]) -> str {
+    if text.is_empty() { return "" }
+    hide(r, text, own) catch { regex.MatchLimitExceeded { .. } => HIDDEN }
+}
+
+test "secrets are hidden" {
+    let r = rules()?
+    assert redact(r, "key sk-or-v1-abcdefghijklmnopqrstuvwx end", []) == "key [hidden] end"
+    assert redact(r, "Your OTP is 482913, valid 10 minutes", []) == "Your OTP is [hidden], valid 10 minutes"
+    assert redact(r, "my password: hunter2!", []) == "my password: [hidden]"
+    assert redact(r, "card 4111 1111 1111 1111 exp", []) == "card [hidden] exp"
+    assert redact(r, "env zzzz-my-own-key here", ["zzzz-my-own-key"]) == "env [hidden] here"
+}
+
+test "ordinary text is left alone" {
+    let r = rules()?
+    for s in ["Meeting at 10:30 on 12 March 2026", "Order 1234567812345678 shipped", "It's 24 degrees in Pune"] {
+        assert redact(r, s, []) == s
+    }
+}

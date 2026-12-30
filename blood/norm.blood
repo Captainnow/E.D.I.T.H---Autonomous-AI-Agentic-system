@@ -1,0 +1,106 @@
+/// Unicode foldings: what the risk check uses to see through disguised letters.
+namespace edith.norm
+
+pub struct Tables { compat: Map<u32, str>, fold: Map<u32, str> }
+
+priv fn hex(s: str) -> u32 {
+    let n: u32 = 0
+    for b in s.chars() {
+        let c: u32 = b
+        n = n * 16 + if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+    }
+    n
+}
+
+priv fn table(data: str) -> Map<u32, str> {
+    let out: Map<u32, str> = Map.new()
+    for row in data.split(";") {
+        let p = row.split(" ")
+        let to = ""
+        for i in 1..p.len() { if !p[i].is_empty() { to.push_scalar(hex(p[i])) } }
+        out.insert(hex(p[0]), to)
+    }
+    out
+}
+
+pub fn tables() -> Tables { Tables { compat: table(COMPAT), fold: table(FOLD) } }
+
+priv fn mapped(m: Map<u32, str>, s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if m.get_view(c) is .Some(to) { out.push(to) } else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn casefold(t: Tables, s: str) -> str { mapped(t.fold, s) }
+
+priv fn split_into(c: std.text.Char, mut out: Vec<std.text.Char>) {
+    match std.text.decompose(c) {
+        .Some(.Pair(a, b)) => {
+            split_into(a, mut out)
+            split_into(b, mut out)
+        }
+        .Some(.Single(a)) => split_into(a, mut out)
+        .None => out.push(c)
+    }
+}
+
+pub fn nfd(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in s.chars() { split_into(c, mut out) }
+    // marks in canonical order; equal classes keep theirs
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 {
+            let here = std.text.combining_class(out[j])
+            if here == 0 || std.text.combining_class(out[j - 1]) <= here { break }
+            let x = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = x
+            j -= 1
+        }
+    }
+    out
+}
+
+pub fn composed(cs: [std.text.Char]) -> str {
+    let out: Vec<std.text.Char> = []
+    let starter: Option<u64> = .None
+    let last: u8 = 0
+    for c in cs {
+        let cc = std.text.combining_class(c)
+        if starter is .Some(s) {
+            let next_to = out.len() == s + 1
+            if next_to || (last != 0 && last < cc) {
+                if std.text.compose(out[s], c) is .Some(one) {
+                    out[s] = one
+                    continue
+                }
+            }
+        }
+        out.push(c)
+        if cc == 0 { starter = .Some(out.len() - 1) }
+        last = cc
+    }
+    edith.py.text_of(out)
+}
+
+pub fn nfc(s: str) -> str { composed(nfd(s)) }
+pub fn nfkc(t: Tables, s: str) -> str { composed(nfd(mapped(t.compat, s))) }
+
+/// Without combining marks, so a dotted Turkish capital reads as a plain letter.
+pub fn without_marks(s: str) -> str {
+    let kept: Vec<std.text.Char> = []
+    for c in nfd(s) {
+        if !(std.text.mark_kind(c) is .Some(.Nonspacing)) { kept.push(c) }
+    }
+    composed(kept)
+}
+
+test "disguised letters read as plain ones" {
+    let t = tables()
+    assert nfkc(t, "Ｓｅｎｄ 𝐒𝐞𝐧𝐝 ﬁ") == "Send Send fi"
+    assert casefold(t, "STRASSE ß") == "strasse ss"
+    assert without_marks("é ñ") == "e n"
+}

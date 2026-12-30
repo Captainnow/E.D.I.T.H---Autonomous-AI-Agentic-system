@@ -1,0 +1,6 @@
+Package {
+    name: "edith"
+    version: "0.1.0"
+    entry: "edith.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+}
