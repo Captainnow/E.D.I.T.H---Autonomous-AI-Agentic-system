@@ -1,0 +1,9 @@
+LIBRARY api-ms-win-crt-math-l1-1-0.dll
+EXPORTS
+ceil
+exp
+floor
+fmod
+log
+pow
+sqrt

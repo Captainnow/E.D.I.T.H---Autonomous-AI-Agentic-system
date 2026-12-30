@@ -1,0 +1,160 @@
+/// Which control on the screen you mean by "the second one", "that" or "the play button".
+/// Port of resolve() in live/memory.py.
+namespace edith.refer
+
+@derive(Eq, Show, std.Json)
+pub struct El { ref: str, kind: str, name: str, x: i64 = 0, y: i64 = 0 }
+
+priv const THAT: str = "again|it|same|that|there|this"
+priv const FILL: str = "a|an|click|item|no|number|on|one|open|please|press|select|tap|the"
+
+priv fn among(w: str, words: str) -> bool { "|$words|".contains("|$w|") }
+
+priv fn ordinal(w: str) -> Option<u64> {
+    match w {
+        "first" | "1st" => .Some(1)
+        "second" | "2nd" => .Some(2)
+        "third" | "3rd" => .Some(3)
+        "fourth" | "4th" => .Some(4)
+        "fifth" | "5th" => .Some(5)
+        "sixth" | "6th" => .Some(6)
+        "seventh" | "7th" => .Some(7)
+        "eighth" | "8th" => .Some(8)
+        "ninth" | "9th" => .Some(9)
+        "tenth" | "10th" => .Some(10)
+        _ => .None
+    }
+}
+
+/// The control types a word stands for ("" if it isn't one).
+priv fn kinds_of(w: str) -> str {
+    let s = w.clone()
+    while s.ends_with("s") { s = s[0..s.len() - 1].clone() }
+    match s {
+        "button" => "Button|SplitButton"
+        "link" => "Hyperlink"
+        "tab" => "TabItem"
+        "field" => "ComboBox|Document|Edit"
+        "box" => "CheckBox|ComboBox|Document|Edit"
+        "checkbox" => "CheckBox"
+        "menu" => "MenuBarItem|MenuItem"
+        "item" => "DataItem|ListItem|TreeItem"
+        "result" => "DataItem|Hyperlink|ListItem|TreeItem"
+        "option" => "ListItem|MenuItem|RadioButton"
+        _ => ""
+    }
+}
+
+priv fn words_in(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    for c in s.chars() {
+        let u: u32 = c
+        if (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '\'' { cur.push_char(c) }
+        else if !cur.is_empty() {
+            out.push(cur)
+            cur = ""
+        }
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+/// "e7", "7" or "#7" -> "e7"
+priv fn by_number(digit: regex.PcreMatcher, s: str) -> Option<str> {
+    let rest = s.clone()
+    if rest.starts_with("#") { rest = rest[1..rest.len()].clone() }
+    if rest.starts_with("e") { rest = rest[1..rest.len()].clone() }
+    let n = edith.py.count(rest)
+    if n < 1 || n > 3 { return .None }
+    for c in rest.chars() { if edith.py.digit(digit, c).is_none() { return .None } }
+    .Some("e${edith.py.number(digit, rest)}")
+}
+
+priv fn trimmed(text: str) -> str {
+    let s = edith.py.lower(edith.py.strip(text))
+    let marks = ".!?\"'"
+    while !s.is_empty() && marks.contains(s[s.floor_char_boundary(s.len() - 1)..s.len()]) { s = s[0..s.floor_char_boundary(s.len() - 1)].clone() }
+    while !s.is_empty() && s.byte(0) < 128 && marks.contains(s[0..1]) { s = s[1..s.len()].clone() }
+    s
+}
+
+/// The same control in the current view: refs are renumbered after each look.
+priv fn still(els: [El], last: El) -> Option<El> {
+    let best: Option<El> = .None
+    let nearest: i64 = 0
+    for e in els {
+        if e.kind != last.kind || e.name != last.name { continue }
+        let far = (e.x - last.x).abs() + (e.y - last.y).abs()
+        if best.is_none() || far < nearest {
+            nearest = far
+            best = .Some(e.clone())
+        }
+    }
+    best
+}
+
+priv fn has_all(name: str, words: [str]) -> bool {
+    for w in words { if !name.contains(w) { return false } }
+    true
+}
+
+pub fn resolve(digit: regex.PcreMatcher, spec: str, els: [El], last: Option<El>) -> Option<El> {
+    if els.len() == 0 { return .None }
+    let s = trimmed(spec)
+    if s.is_empty() { return .None }
+    if by_number(digit, s) is .Some(want) {
+        for e in els { if e.ref == want { return .Some(e.clone()) } }
+        return .None
+    }
+    let words = words_in(s)
+    let only_that = !words.is_empty()
+    let kinds = ""
+    for w in words {
+        if !among(w, THAT) && !among(w, FILL) { only_that = false }
+        let k = kinds_of(w)
+        if !k.is_empty() { kinds = if kinds.is_empty() { k } else { "$kinds|$k" } }
+    }
+    if only_that { if last is .Some(l) { return still(els, l) } }
+
+    let pool: Vec<El> = []
+    for e in els { if kinds.is_empty() || among(e.kind, kinds) { pool.push(e.clone()) } }
+    if pool.is_empty() { for e in els { pool.push(e.clone()) } }
+
+    for w in words {
+        let nth = ordinal(w)
+        if nth.is_none() && w != "last" { continue }
+        let place = nth ?? pool.len()
+        let rest: Vec<str> = []
+        for x in words {
+            if ordinal(x).is_none() && x != "last" && !among(x, FILL) && kinds_of(x).is_empty() { rest.push(x.clone()) }
+        }
+        if !rest.is_empty() {
+            let named: Vec<El> = []
+            for e in pool { if has_all(edith.py.lower(e.name), rest) { named.push(e.clone()) } }
+            if !named.is_empty() { pool = named }
+        }
+        return pool.get_cloned(place - 1)
+    }
+
+    let said: Vec<str> = []
+    for w in words { if !among(w, FILL) && kinds_of(w).is_empty() { said.push(w.clone()) } }
+    if said.is_empty() {
+        return if !kinds.is_empty() && pool.len() == 1 { pool.get_cloned(0) } else { .None }
+    }
+    let name = std.text.join(said, " ")
+    for e in pool { if edith.py.lower(e.name) == name { return .Some(e.clone()) } }
+    for e in pool { if edith.py.lower(e.name).starts_with(name) { return .Some(e.clone()) } }
+    for e in pool { if edith.py.lower(e.name).contains(name) { return .Some(e.clone()) } }
+    for e in pool { if has_all(edith.py.lower(e.name), said) { return .Some(e.clone()) } }
+    .None
+}
+
+test "the second one, that, and by name" {
+    let d = edith.py.digits()?
+    let els = [El { ref: "e1", kind: "Button", name: "Play" }, El { ref: "e2", kind: "Button", name: "Play next" }, El { ref: "e3", kind: "Edit", name: "Search" }]
+    assert resolve(d, "the second one", els, .None) is .Some(e) && e.ref == "e2"
+    assert resolve(d, "the search box", els, .None) is .Some(e) && e.ref == "e3"
+    assert resolve(d, "click that", els, .Some(els[0].clone())) is .Some(e) && e.ref == "e1"
+    assert resolve(d, "e9", els, .None).is_none()
+}

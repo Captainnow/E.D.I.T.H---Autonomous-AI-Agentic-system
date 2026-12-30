@@ -20,6 +20,57 @@ struct All {
     speech: edith.speech.Rules
     redact: edith.redact.Rules
     instant: edith.instant.Rules
+    presence: edith.presence.Rules
+    digit: regex.PcreMatcher
+}
+
+priv fn num(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+
+priv fn el(s: str) -> edith.refer.El {
+    let p = s.split("|")
+    edith.refer.El { ref: p[0].clone(), kind: p[1].clone(), name: p[2].clone(), x: num(p[3]).to_i64(), y: num(p[4]).to_i64() }
+}
+
+priv fn opt(x: Option<i64>) -> str { if x is .Some(n) { "$n" } else { "-" } }
+
+priv fn row(r: edith.latency.Row) -> str {
+    std.text.join([opt(r.reply), opt(r.pause), opt(r.hear), opt(r.think), opt(r.voice), opt(r.barge)], ",")
+}
+
+/// Plays a day in her life: "app:Word", "say:hello", "+300", "nudge", "hint", ...
+priv fn presence_story(all: All, events: [str], start: f64) -> str fails { regex.MatchLimitExceeded } {
+    let p = edith.presence.Presence { zone: 19800 }
+    let now = start
+    let out: Vec<str> = []
+    for e in events {
+        let at = e.find(":") catch { NotFound => e.len() }
+        let what = e[0..at].clone()
+        let arg = if at < e.len() { e[at + 1..e.len()].clone() } else { "" }
+        match what {
+            "+" => now += num(arg)
+            "app" => p.observe(arg, now)
+            "work" => {
+                let q = arg.split(":")
+                for _i in 0..num(q[1]).to_u64() {
+                    now += 5.0
+                    p.observe(q[0], now)
+                }
+            }
+            "say" => p.heard(all.presence, arg, now)?
+            "ok" => p.outcome(true, now)
+            "bad" => p.outcome(false, now)
+            "mood" => out.push(p.mood(now))
+            "hint" => out.push(p.hint(now))
+            "wake" => out.push(p.wake())
+            "nudge" => out.push(p.nudge(false, edith.presence.DISTRACTING, now) ?? "-")
+            "focus" => out.push(p.nudge(true, edith.presence.DISTRACTING, now) ?? "-")
+            _ => {
+                let q = arg.split(":")
+                out.push(p.check_in(q[0], q[1], now - num(q[2]), now) ?? "-")
+            }
+        }
+    }
+    std.text.join(out, "¦")
 }
 
 priv fn yes(b: bool) -> str { if b { "1" } else { "0" } }
@@ -73,6 +124,42 @@ priv fn answer(all: All, q: Ask) -> str fails { regex.MatchLimitExceeded } {
             }
             "$out${t.interruptions}"
         }
+        "presence" => presence_story(all, q.list, q.n.to_f64())?
+        "refer" => {
+            let els: Vec<edith.refer.El> = []
+            for s in q.list { els.push(el(s)) }
+            let last: Option<edith.refer.El> = if q.app.is_empty() { .None } else { .Some(el(q.app)) }
+            if edith.refer.resolve(all.digit, q.text, els, last) is .Some(e) { e.ref.clone() } else { "-" }
+        }
+        "latency" => {
+            let t = edith.latency.Timer.new()
+            for e in q.list {
+                let p = e.split("@")
+                t.mark(p[0], num(p[1]))
+            }
+            let out: Vec<str> = []
+            for r in t.turns { out.push(row(r)) }
+            out.push(row(t.summary()))
+            std.text.join(out, ";")
+        }
+        "kill" => {
+            let c = edith.kill.Core {}
+            let out: Vec<str> = []
+            for e in q.list {
+                let p = e.split("@")
+                let t = num(p[2])
+                match p[0] {
+                    "begin" => out.push("${c.begin(p[1])}")
+                    "fire" => out.push("${c.fire(p[1], t)}")
+                    "interrupt" => out.push("${c.interrupt(p[1], t)}")
+                    "killed" => out.push(c.killed_for(p[1]) ?? "-")
+                    "aborted" => out.push(yes(c.is_aborted(t.to_u64())))
+                    _ => out.push(yes(c.fired_since(t)))
+                }
+            }
+            out.push("${c.seq}${c.kind}${c.source}")
+            std.text.join(out, "¦")
+        }
         "redact" => edith.redact.redact(all.redact, q.text, q.list)
         "instant" => {
             let last: Option<edith.instant.Scrolled> =
@@ -91,6 +178,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, regex.Refuse
             speech: edith.speech.rules()?
             redact: edith.redact.rules()?
             instant: edith.instant.rules()?
+            presence: edith.presence.rules()?
+            digit: edith.py.digits()?
         }
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
         let out = std.bytes.Bytes.new()

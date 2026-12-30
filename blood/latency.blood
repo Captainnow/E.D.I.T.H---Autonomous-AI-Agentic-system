@@ -1,0 +1,96 @@
+/// Where the time goes in a spoken turn. Port of live/latency.py: you go quiet -> turn
+/// judged over -> words heard -> first word -> first sound. Times are seconds from any
+/// steady clock.
+namespace edith.latency
+
+@derive(Copy, Eq, Show)
+pub struct Row {
+    reply: Option<i64> = Option.None
+    pause: Option<i64> = Option.None
+    hear: Option<i64> = Option.None
+    think: Option<i64> = Option.None
+    voice: Option<i64> = Option.None
+    barge: Option<i64> = Option.None
+}
+
+pub struct Timer { marks: Map<str, f64>, turns: Vec<Row> }
+
+pub fn Timer.new() -> Timer { Timer { marks: Map.new(), turns: [] } }
+
+priv fn ms(from: f64, to: f64) -> i64 { std.f64.round_ties_even((to - from) * 1000.0).to_i64() }
+
+priv fn keep(mut t: Timer, row: Row) {
+    t.turns.push(row)
+    if t.turns.len() > 20 { t.turns = t.turns.slice(1, t.turns.len()) }
+}
+
+priv fn finish(mut t: Timer, end: f64, sound: f64) {
+    let row = Row { reply: .Some(ms(end, sound)) }
+    let over = t.marks.lookup("commit") ?? end
+    if t.marks.contains("commit") { row.pause = .Some(ms(end, over)) }
+    if t.marks.lookup("heard") is .Some(h) { row.hear = .Some(ms(over, h)) }
+    if t.marks.lookup("first_token") is .Some(w) {
+        row.think = .Some(ms(t.marks.lookup("heard") ?? end, w))
+        row.voice = .Some(ms(w, sound))
+    }
+    keep(mut t, row)
+    t.marks.clear()
+}
+
+/// speech_end | commit | heard | first_token | first_audio | barge_in | silent
+pub fn Timer.mark(mut t: Timer, name: str, at: f64) {
+    if name == "speech_end" { t.marks.clear() }
+    if !t.marks.contains(name) { t.marks.insert(name.clone(), at) }
+    if name == "first_audio" {
+        if t.marks.lookup("speech_end") is .Some(end) { finish(mut t, end, t.marks.lookup(name) ?? at) }
+    }
+    if name == "silent" {
+        if t.marks.lookup("barge_in") is .Some(b) {
+            keep(mut t, Row { barge: .Some(ms(b, at)) })
+            let _ = t.marks.remove("barge_in")
+        }
+    }
+}
+
+priv fn middle(move xs: Vec<i64>) -> Option<i64> {
+    if xs.is_empty() { return .None }
+    xs.sort()
+    .Some(xs[xs.len() / 2])
+}
+
+/// The middle value of each part over the recent turns.
+pub fn Timer.summary(t: Timer) -> Row {
+    let pick = Row {}
+    let reply: Vec<i64> = []
+    let pause: Vec<i64> = []
+    let hear: Vec<i64> = []
+    let think: Vec<i64> = []
+    let voice: Vec<i64> = []
+    let barge: Vec<i64> = []
+    for r in t.turns {
+        if r.reply is .Some(x) { reply.push(x) }
+        if r.pause is .Some(x) { pause.push(x) }
+        if r.hear is .Some(x) { hear.push(x) }
+        if r.think is .Some(x) { think.push(x) }
+        if r.voice is .Some(x) { voice.push(x) }
+        if r.barge is .Some(x) { barge.push(x) }
+    }
+    pick.reply = middle(move reply)
+    pick.pause = middle(move pause)
+    pick.hear = middle(move hear)
+    pick.think = middle(move think)
+    pick.voice = middle(move voice)
+    pick.barge = middle(move barge)
+    pick
+}
+
+test "a turn splits into its parts" {
+    let t = Timer.new()
+    t.mark("speech_end", 9.5)
+    t.mark("commit", 10.0)
+    t.mark("heard", 10.3)
+    t.mark("first_token", 11.0)
+    t.mark("first_audio", 11.25)
+    let s = t.summary()
+    assert s.reply == .Some(1750) && s.pause == .Some(500) && s.think == .Some(700)
+}

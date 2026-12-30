@@ -8,6 +8,13 @@ Every module ported to Blood must show 0 different here before EDITH uses it.
 
 # ruff: noqa: E402, E501, E731, E741
 
+import os as _os
+import time as _time
+
+_os.environ["TZ"] = "Asia/Kolkata"  # the port is compared in Indian time
+if hasattr(_time, "tzset"):
+    _time.tzset()
+
 import importlib.util
 import pathlib
 import sys
@@ -52,6 +59,9 @@ standby = load("live_voice/standby")
 turn = load("live_voice/turn")
 latency = load("live/latency")
 safety = load("_py/server/edith_safety")
+percep = load("live/perception")
+memory = load("live/memory")
+presence = load("server/presence")
 import collections
 import json
 import os
@@ -77,6 +87,98 @@ def shown(i):
     if k == "repeat":
         return f"repeat|{i.direction}|{i.amount}|{int(i.scale == 0.5)}"
     return f"click|{i.button}|{i.count}"
+
+
+def tell_presence(q):
+    """The same day, lived by the Python presence engine (Indian time)."""
+    now = [float(q["n"])]
+    p = presence.Presence(clock=lambda: now[0])
+    out = []
+    for e in q["list"]:
+        what, _, arg = e.partition(":")
+        if what == "+":
+            now[0] += float(arg)
+        elif what == "app":
+            p.observe(arg)
+        elif what == "work":
+            app, n = arg.split(":")
+            for _ in range(int(n)):
+                now[0] += 5.0
+                p.observe(app)
+        elif what == "say":
+            p.on_user(arg)
+        elif what in ("ok", "bad"):
+            p.outcome(what == "ok")
+        elif what in ("mood", "hint"):
+            out.append(getattr(p, what)())
+        elif what == "wake":
+            out.append(p.flavor("wake"))
+        elif what in ("nudge", "focus"):
+            out.append(p.nudge(focus_active=what == "focus") or "-")
+        else:
+            job, state, age = arg.split(":")
+            out.append(
+                p.proactive_nudge(
+                    self_dev_id=job,
+                    self_dev_state=state,
+                    self_dev_at=now[0] - float(age),
+                )
+                or "-"
+            )
+    return "¦".join(out)
+
+
+def element(s):
+    r, kind, name, x, y = s.split("|")
+    return percep.El(r, kind, name, (int(x), int(y), 0, 0), 0)
+
+
+def tell_refer(q):
+    m = memory.Memory()
+    m.view = percep.View(0, "", "", [element(s) for s in q["list"]])
+    m.last = element(q["app"]) if q["app"] else None
+    e = m.resolve(q["text"])
+    return e.ref if e else "-"
+
+
+def tell_latency(q):
+    latency.TURNS.clear()
+    latency._CUR.clear()
+    for e in q["list"]:
+        name, t = e.split("@")
+        latency.mark(name, float(t))
+    keys = ("reply_ms", "pause_ms", "hear_ms", "think_ms", "voice_ms", "barge_ms")
+    rows = [dict(t) for t in latency.TURNS] + [latency.summary()]
+    return ";".join(
+        ",".join("-" if r.get(k) is None else str(r[k]) for k in keys) for r in rows
+    )
+
+
+def tell_kill(q):
+    c = kill._FallbackKillSwitchCore()
+    now, out = [0.0], []
+    kill.time = types.SimpleNamespace(time=lambda: now[0])
+    for e in q["list"]:
+        what, arg, t = e.split("@")
+        now[0] = float(t)
+        if what in ("begin", "fire", "interrupt"):
+            out.append(str(getattr(c, what)(arg)[0]))
+        elif what == "killed":
+            out.append(c.killed_for(arg) or "-")
+        elif what == "aborted":
+            out.append(str(int(c.is_aborted(int(float(t))))))
+        else:
+            out.append(str(int(c.fired_since(float(t)))))
+    s = c.snapshot()
+    return "¦".join([*out, f"{s[0]}{s[1]}{s[5]}"])
+
+
+STORIES = {
+    "presence": tell_presence,
+    "refer": tell_refer,
+    "latency": tell_latency,
+    "kill": tell_kill,
+}
 
 
 def ref(q):
@@ -125,6 +227,8 @@ def ref(q):
                 "SPEAKING": "T",
             }[t_.state.value]
         return r + str(t_.interruptions)
+    if o in STORIES:
+        return STORIES[o](q)
     if o == "redact":
         own = q["list"]
         return safety.redact(t)
@@ -351,6 +455,67 @@ apps = [
 ]
 
 
+SAY = "thanks|that's wrong|it is not working|nailed it|haha good one|i'm tired|should i buy it?|open chrome|open chrome and then find my notes about the trip|miss my friends|हैलो|play|ok|what do you think|great job|why did you|we shipped it, finally|let's go|the budget is due friday|".split(
+    "|"
+)
+APPS = ["Word", "Discord", "VS Code", "Netflix", "Chrome", "Terminal", "Steam"]
+
+
+def story():
+    out = []
+    for _ in range(rng.randint(4, 22)):
+        r = rng.random()
+        if r < 0.32:
+            out.append(f"work:{rng.choice(APPS)}:{rng.choice([3, 30, 150, 241, 400])}")
+        elif r < 0.4:
+            for i in range(rng.randint(5, 40)):
+                out += [f"app:{APPS[i % len(APPS)]}", f"+:{rng.choice([5, 10, 30])}"]
+        elif r < 0.5:
+            out.append(f"+:{rng.choice([1, 89, 91, 299, 301, 4000, 10800, 90000])}")
+        elif r < 0.64:
+            out.append("say:" + rng.choice(SAY))
+        elif r < 0.7:
+            out.append(rng.choice(["ok", "bad", "bad", "app:"]))
+        elif r < 0.8:
+            out.append(
+                f"check:{rng.choice('ab')}:{rng.choice(['clarifying', 'awaiting_go', 'done', 'coding', ''])}:{rng.choice([10, 179, 181, 900])}"
+            )
+        else:
+            out.append(
+                rng.choice(["mood", "hint", "hint", "wake", "nudge", "nudge", "focus"])
+            )
+    return out
+
+
+NAMES = "Play|Play next|Search|Save|Save as|Settings|Send|Shuffle play|Reels|My files|Файл|सेव|PLAY|İptal|Next page|".split(
+    "|"
+)
+KINDS = sorted({t for v in memory.TYPE_WORDS.values() for t in v} | {"Slider"})
+SPEC = [
+    *memory.ORDINALS,
+    *memory.TYPE_WORDS,
+    *memory._THAT,
+    *memory._FILL,
+    *"last play next save search settings buttons links results shuffle file सेव e1 e2 #3 7 e12 #e4 ४ glasses".split(),
+]
+
+
+def element_text(i):
+    return f"e{i}|{rng.choice(KINDS)}|{rng.choice(NAMES)}|{rng.randint(0, 9)}|{rng.randint(0, 9)}"
+
+
+def turn_marks():
+    t, out = 100.0, []
+    for _ in range(rng.randint(1, 30)):
+        for name in ("speech_end", "commit", "heard", "first_token", "first_audio"):
+            t += rng.random() * 2
+            if rng.random() < 0.85:
+                out.append(f"{name}@{t:.4f}")
+        if rng.random() < 0.3:
+            out += [f"barge_in@{t:.4f}", f"silent@{t + rng.random():.4f}"]
+    return out
+
+
 def make():
     q = []
     A = lambda op, t, **k: q.append(
@@ -437,6 +602,24 @@ def make():
                     ]
                 )
                 for _ in range(rng.randint(3, 25))
+            ],
+        )
+        if len(q) % 3 == 0:
+            A("presence", "", n=1798600000 + rng.randint(0, 200000), list=story())
+        A(
+            "refer",
+            " ".join(rng.choice(SPEC) for _ in range(rng.randint(0, 4)))
+            + rng.choice(["", "", ".", "?!", " "]),
+            list=[element_text(i) for i in range(1, rng.randint(1, 9))],
+            app=element_text(3) if rng.random() < 0.5 else "",
+        )
+        A("latency", "", list=turn_marks())
+        A(
+            "kill",
+            "",
+            list=[
+                f"{rng.choice(['begin', 'begin', 'fire', 'interrupt', 'killed', 'killed', 'aborted', 'since'])}@{rng.choice(['voice', 'chat', 'hud'])}@{rng.randint(0, 9)}"
+                for _ in range(rng.randint(1, 20))
             ],
         )
         A(

@@ -1,0 +1,78 @@
+/// The kill switch's memory: what was stopped, and which work began before it. Port of
+/// the core in server/kill_switch.py. Each stop raises a counter; work that began under
+/// an older number may not act again. The caller holds the lock and gives the time.
+namespace edith.kill
+
+pub const KILL_WHY: str = "You pressed the kill switch, so I stopped."
+pub const INT_WHY: str = "You interrupted, so I stopped."
+
+pub struct Core {
+    seq: u64 = 0
+    kind: str = "none"
+    kill_at: f64 = 0.0
+    interrupt_at: f64 = 0.0
+    reason: str = KILL_WHY
+    source: str = ""
+    began: Vec<Began> = []
+}
+
+pub struct Began { conv: str, seq: u64 }
+
+/// Always later than the last one, even if the PC's clock was set back.
+priv fn later(now: f64, last: f64) -> f64 { if now > last { now } else { last + 0.000001 } }
+
+pub fn Core.begin(mut c: Core, conv: str) -> u64 {
+    for i in 0..c.began.len() {
+        if c.began[i].conv == conv {
+            c.began[i].seq = c.seq
+            return c.seq
+        }
+    }
+    c.began.push(Began { conv: conv.clone(), seq: c.seq })
+    c.seq
+}
+
+pub fn Core.fire(mut c: Core, source: str, now: f64) -> u64 {
+    c.kill_at = later(now, c.kill_at)
+    c.kind = "kill"
+    c.reason = KILL_WHY
+    c.source = source.clone()
+    c.seq += 1
+    c.seq
+}
+
+pub fn Core.interrupt(mut c: Core, source: str, now: f64) -> u64 {
+    c.interrupt_at = later(now, c.interrupt_at)
+    c.kind = "interrupt"
+    c.reason = INT_WHY
+    c.source = source.clone()
+    c.seq += 1
+    c.seq
+}
+
+pub fn Core.is_aborted(c: Core, started: u64) -> bool { c.seq > started }
+
+pub fn Core.fired_since(c: Core, t: f64) -> bool { t > 0.0 && (c.kill_at >= t || c.interrupt_at >= t) }
+
+/// Why this conversation's work must stop, or nothing if it may go on.
+pub fn Core.killed_for(c: Core, conv: str) -> Option<str> {
+    for b in c.began { if b.conv == conv && c.seq > b.seq { return .Some(c.reason.clone()) } }
+    .None
+}
+
+test "work that began before a stop never acts again" {
+    let c = Core {}
+    let started = c.begin("voice")
+    assert c.killed_for("voice").is_none()
+    let _ = c.fire("hud", 100.0)
+    assert c.is_aborted(started) && c.killed_for("voice") == .Some(KILL_WHY)
+    let again = c.begin("voice")
+    assert !c.is_aborted(again) && c.killed_for("voice").is_none()
+}
+
+test "a clock set back can't hide a stop" {
+    let c = Core {}
+    let _ = c.fire("hud", 100.0)
+    let _ = c.fire("hud", 50.0)
+    assert c.fired_since(100.0) && c.kill_at > 100.0
+}

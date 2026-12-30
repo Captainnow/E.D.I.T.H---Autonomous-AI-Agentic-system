@@ -13,7 +13,7 @@ The Python keeps running her until a Blood module has proved itself.
 Safety modules fail closed: if a check can't finish, the action needs a yes and the text is
 hidden.
 
-## Done: batch 1, the rules (30 December 2026)
+## Done: batches 1 and 2 (30 December 2026)
 
 | Blood | Python it matches | What it decides |
 | --- | --- | --- |
@@ -22,36 +22,42 @@ hidden.
 | `risk.blood` | `live/risk_gate.py` | What needs your yes first |
 | `redact.blood` | `redact()` in `_py/server/edith_safety.py` | Hiding keys, codes, cards and passwords |
 | `instant.blood` | `live/instant.py` | Commands that need no AI model |
+| `presence.blood` | mood, breaks, greetings and check-ins in `server/presence.py` | When she speaks up, and in what mood |
+| `refer.blood` | `resolve()` in `live/memory.py` | "The second one", "that", "the play button" |
+| `kill.blood` | the core in `server/kill_switch.py` | Which work a stop has ended |
+| `latency.blood` | `live/latency.py` | Where the time goes in a reply |
 | `norm.blood`, `py.blood`, `unicode_data.blood` | parts of Python itself | Unicode and text rules Blood doesn't have yet |
 
-Checked with Blood 0.0.28 on Linux: 0 different in 360,000 random questions, plus 3,000 for the
-turn states. EDITH does not use any of it yet.
+Checked with Blood 0.0.28: 0 different answers in 202,500 random questions on Linux, and in
+135,000 on the Windows build (run under Wine). EDITH does not use any of it yet: first it has
+to pass on her own PC. Double-click `Check Blood.cmd` for that.
 
-The Python these replace is about 1,000 lines. EDITH's daily core (`server`, `live`, `live_voice`,
-`edith_desktop.py`, `edith_voice.py`) is about 34,000.
+Not in these ports: saving to disk, and the waiting and locking around the kill switch. The
+Python side still does both.
+
+EDITH's daily core (`server`, `live`, `live_voice`, `edith_desktop.py`, `edith_voice.py`) is
+about 34,000 lines of Python. These ports cover about 1,700 of them.
 
 ## Next
 
 | Batch | What | Needs |
 | --- | --- | --- |
-| 2 | Kill switch core, presence, reminders, settings, latency, action log | Blood's SQLite package |
-| 3 | The brain: model calls, streaming, tool loop, approvals | An audited TLS library (`tls.awslc`), checked on Windows |
-| 4 | The local web server the HUD talks to | Batch 3 |
-| 5 | Mouse, keyboard, windows, UI Automation, screenshots | Hand-written Windows bindings |
-| 6 | Microphone, Whisper, voice check, speech | C libraries (whisper.cpp, ONNX Runtime) behind Blood |
-| 7 | The HUD | Can stay as it is |
+| 3 | Settings, reminders, action log, notes | Blood's SQLite package |
+| 4 | The brain: model calls, streaming, tool loop, approvals | An audited TLS library (`tls.awslc`), checked on Windows |
+| 5 | The local web server the HUD talks to | Batch 4 |
+| 6 | Mouse, keyboard, windows, UI Automation, screenshots | Hand-written Windows bindings |
+| 7 | Microphone, Whisper, voice check, speech | C libraries (whisper.cpp, ONNX Runtime) behind Blood |
+| 8 | The HUD | Can stay as it is |
 
 Not planned: the research code EDITH doesn't run day to day (`evals`, `learning`, `mining`,
 `bench`, `neural_learner`): about 59,000 of the 215,000 lines in `src/edith`, with nothing to gain here.
 
-## Build it on Windows
+## Building the Windows program
 
-Blood on Windows is experimental. It needs LLVM (Clang 16 or newer, with `lld-link`), Visual
-Studio Build Tools with the C++ workload, and a Windows SDK. Then, in this folder:
-
-    blood test
-    blood build edith.main -o edith.exe
-    python tools/compare.py
+`edith.exe` is built on Linux or WSL with `tools/build_windows.sh`. It doesn't need Visual
+Studio: `tools/windows/` stands in for the few pieces of Microsoft's start-up code it uses,
+and the rest is already part of Windows 10 and 11. This is our own shortcut, not a build
+the Blood project supports.
 
 Blood changes often and promises no compatibility before 1.0, so stay on one version until a
 batch is finished.

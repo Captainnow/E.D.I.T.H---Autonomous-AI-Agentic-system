@@ -1,0 +1,345 @@
+/// EDITH's presence: an inner mood, a sense of how your day is going, and the judgement
+/// to speak up for your sake without nagging. Port of server/presence.py. Pure logic:
+/// the caller gives the time (seconds since 1970) and saves the state.
+namespace edith.presence
+
+priv const TICK_S: f64 = 5.0
+priv const BREAK_AFTER_S: f64 = 5400.0
+priv const BREAK_REPEAT_S: f64 = 2700.0
+priv const IDLE_RESET_S: f64 = 300.0
+priv const AWAY_GREET_S: f64 = 10800.0
+priv const NUDGE_GAP_S: f64 = 1200.0
+priv const TALKING_S: f64 = 120.0
+priv const SWITCH_WINDOW_S: f64 = 600.0
+priv const SWITCHES_SCATTERED: u64 = 25
+priv const DISTRACT_WINDOW_S: f64 = 1800.0
+priv const DISTRACT_MIN_S: f64 = 1200.0
+priv const BASELINE: f64 = 0.3
+priv const HALF_LIFE_S: f64 = 7200.0
+priv const PROACTIVE_GAP_S: f64 = 900.0
+priv const CODE_CHECKIN_S: f64 = 720.0
+priv const PENDING_REMIND_S: f64 = 180.0
+priv const MAX_SAMPLES: u64 = 361
+priv const MAX_SWITCHES: u64 = 200
+pub const DISTRACTING: str = "Discord|Epic Games|Instagram|Netflix|Steam|Telegram|WhatsApp"
+priv const CODING: str = "CMD|Code|Cursor|IntelliJ|Neovim|PowerShell|PyCharm|Terminal|VS Code|WebStorm|Windows Terminal|Windsurf|Zed"
+
+priv const PRAISE: str = r##"\b(thanks?|thank you|great|perfect|awesome|nice one|good job|well done|love (it|you)|brilliant|amazing|good girl)\b"##
+priv const FRUSTRATION: str = r##"\b(wrong|not what i|useless|stupid|idiot|dumb|come on|you (failed|broke)|(does ?n.?t|is ?n.?t|not) work(ing)?|ugh|wtf|again\?|why did you)\b"##
+priv const BANTER: str = r##"\b(haha+|hehe+|lol+|lmao|rofl|bro|buddy|roast|joke|tease|bored|entertain|tony|stark|iron\s*man|spider[\s-]*man|peter\s*parker|jarvis|friday|avengers|glasses|drones?|even\s*dead|hero|cheeky|sassy|vibe)\b"##
+priv const EXCITED: str = r##"\b(finally|nailed\s+it|shipped|we\s+did\s+it|let'?s\s+go|hype|pumped|it\s+worked|boom|woohoo|heck\s+yes|crushed\s+it|victory)\b"##
+priv const STRESSED: str = r##"\b(stuck|tired|exhausted|overwhelmed|stressed|deadline|burn(?:ed|t)?\s*out|can'?t\s+figure|losing\s+my\s+mind|too\s+much|panicking|fried|drained|mess)\b"##
+priv const REFLECTIVE: str = r##"\b(lonely|sad|miss(?:ing)?|worried|anxious|scared|rough\s+day|bad\s+day|heavy|can'?t\s+sleep|thinking\s+about|feel(?:ing)?\s+(?:down|lost|weird|alone)|meaning\s+of|honest(?:ly)?)\b"##
+priv const CURIOUS: str = r##"(?:\?\s*$|\b(?:what\s+do\s+you\s+think|your\s+take|your\s+opinion|should\s+i|would\s+you|help\s+me\s+decide|brainstorm|idea|recommend|advice|honest\s+take|better\s+option|pros\s+and\s+cons|compare|wonder(?:ing)?)\b)"##
+priv const TACTICAL: str = r##"^(?:open|close|play|pause|mute|unmute|lock|set|scroll|click|type|press|switch|next|previous|skip|turn|restart|run)\b"##
+
+pub struct Rules {
+    praise: regex.PcreMatcher
+    frustration: regex.PcreMatcher
+    banter: regex.PcreMatcher
+    excited: regex.PcreMatcher
+    stressed: regex.PcreMatcher
+    reflective: regex.PcreMatcher
+    curious: regex.PcreMatcher
+    tactical: regex.PcreMatcher
+}
+
+pub fn rules() -> Rules fails { regex.Refused } {
+    Rules {
+        praise: edith.py.compile(PRAISE, true)?
+        frustration: edith.py.compile(FRUSTRATION, true)?
+        banter: edith.py.compile(BANTER, true)?
+        excited: edith.py.compile(EXCITED, true)?
+        stressed: edith.py.compile(STRESSED, true)?
+        reflective: edith.py.compile(REFLECTIVE, true)?
+        curious: edith.py.compile(CURIOUS, true)?
+        tactical: edith.py.compile(TACTICAL, true)?
+    }
+}
+
+priv fn tone(mood: str) -> str {
+    match mood {
+        "bright" => "You're in great spirits: sharp, warm, quietly playful, Stark-style dry wit."
+        "composed" => "You're composed and razor-sharp: calm authority, understated wit, genuinely engaged."
+        "watchful" => "You're keeping an eye on your operator: crisp, loyal, gently looking out for them without nagging."
+        "concerned" => "Things went wrong recently and the user may be frustrated: stay steady, own any mistake in a few words, drop the jokes, and lock in on fixing it together."
+        "quiet" => "It's the small hours: softer edge, low-key, loyal company in the quiet."
+        _ => ""
+    }
+}
+
+priv fn impulse(energy: str) -> str {
+    match energy {
+        "banter" => "They're bantering — match their energy with quick, deadpan Stark-style wit. Feel like a sharp partner in their ear, not a script."
+        "stressed" => "They're under pressure — be the steady voice in their ear, ground them briefly, and offer one sharp tactical next move."
+        "excited" => "They just hit a win — match the spark with a crisp, genuinely proud reaction rather than a flat acknowledgment."
+        "curious" => "Think WITH them, not just for them: give a real opinion, flag an angle they haven't considered, and toss one sharp follow-up question when it sparks momentum."
+        "reflective" => "Slow down and be genuinely present — respond warmly and honestly, without rushing into fixes unless they ask."
+        "conversational" => "Keep the dialogue alive and natural — react like a real co-pilot with personality, not a command terminal."
+        "tactical" => "Stay razor-sharp and action-first — execute cleanly, then land a brief, living E.D.I.T.H. beat (and flag anything risky or ambiguous before blindly committing)."
+        _ => ""
+    }
+}
+
+/// The energy behind a message, so her reply can match it.
+pub fn energy_of(r: Rules, text: str) -> str fails { regex.MatchLimitExceeded } {
+    let raw = edith.py.strip(text)
+    if raw.is_empty() { return "conversational" }
+    if edith.py.found(r.frustration, raw)? || edith.py.found(r.stressed, raw)? { return "stressed" }
+    if edith.py.found(r.excited, raw)? { return "excited" }
+    if edith.py.found(r.banter, raw)? { return "banter" }
+    if edith.py.found(r.reflective, raw)? { return "reflective" }
+    if edith.py.found(r.curious, raw)? { return "curious" }
+    if edith.py.word_count(raw) <= 5 && edith.py.found(r.tactical, raw)? { return "tactical" }
+    "conversational"
+}
+
+pub struct Sample { at: f64, app: str }
+
+pub struct Presence {
+    /// Seconds east of UTC, for the hour of the day.
+    zone: i64 = 0
+    valence0: f64 = 0.3
+    valence_at: f64 = 0.0
+    last_user: f64 = 0.0
+    late_night: i64 = -1
+    streak_start: f64 = 0.0
+    last_active: f64 = 0.0
+    app: str = ""
+    samples: Vec<Sample> = []
+    switches: Vec<f64> = []
+    last_nudge: f64 = 0.0
+    last_break: f64 = 0.0
+    last_proactive: f64 = 0.0
+    reminded: str = ""
+    checked_in: str = ""
+    greet: bool = false
+    gap: Option<f64> = .None
+    energy: str = "conversational"
+    turns: u64 = 0
+    wake_said: u64 = 0
+}
+
+priv fn local(p: Presence, t: f64) -> i64 { std.f64.floor(t).to_i64() + p.zone }
+priv fn day(p: Presence, t: f64) -> i64 { local(p, t) / 86400 }
+priv fn hour(p: Presence, t: f64) -> i64 { (local(p, t) % 86400) / 3600 }
+priv fn small_hours(h: i64) -> bool { h >= 1 && h < 5 }
+
+priv fn plural(n: i64, word: str) -> str { if n == 1 { "$n $word" } else { "$n ${word}s" } }
+
+pub fn pretty(seconds: f64) -> str {
+    let all = std.f64.floor(seconds / 60.0).to_i64()
+    let h = all / 60
+    let m = all % 60
+    if h == 0 { return plural(m, "minute") }
+    if m == 0 { return plural(h, "hour") }
+    "${plural(h, "hour")} ${plural(m, "minute")}"
+}
+
+priv fn part_of_day(h: i64) -> str {
+    if h >= 5 && h < 12 { return "morning" }
+    if h < 17 { return "afternoon" }
+    if h < 22 { "evening" } else { "night" }
+}
+
+/// -1 (low) .. 1 (high); drifts back to her baseline, halfway every two hours.
+pub fn Presence.valence(p: Presence, now: f64) -> f64 {
+    if p.valence_at == 0.0 { return BASELINE }
+    let age = if now > p.valence_at { now - p.valence_at } else { 0.0 }
+    BASELINE + (p.valence0 - BASELINE) * std.f64.pow(0.5, age / HALF_LIFE_S)
+}
+
+priv fn shift(mut p: Presence, delta: f64, now: f64) {
+    let v = p.valence(now) + delta
+    p.valence0 = if v > 1.0 { 1.0 } else if v < -1.0 { -1.0 } else { v }
+    p.valence_at = now
+}
+
+pub fn Presence.outcome(mut p: Presence, ok: bool, now: f64) { shift(mut p, if ok { 0.08 } else { -0.15 }, now) }
+
+pub fn Presence.streak(p: Presence, now: f64) -> f64 {
+    if p.last_active == 0.0 || now - p.last_active > IDLE_RESET_S { return 0.0 }
+    now - p.streak_start
+}
+
+pub fn Presence.mood(p: Presence, now: f64) -> str {
+    let v = p.valence(now)
+    if v <= 0.0 { return "concerned" }
+    if small_hours(hour(p, now)) { return "quiet" }
+    if p.streak(now) >= BREAK_AFTER_S { return "watchful" }
+    if v >= 0.6 { "bright" } else { "composed" }
+}
+
+/// A message from you: it moves her mood and tells her if you were away.
+pub fn Presence.heard(mut p: Presence, r: Rules, text: str, now: f64) fails { regex.MatchLimitExceeded } {
+    let known = p.last_user != 0.0
+    let gap = now - p.last_user
+    p.gap = if known { .Some(gap) } else { .None }
+    p.greet = !known || gap >= AWAY_GREET_S || day(p, p.last_user) != day(p, now)
+    if p.greet { p.turns = 0 }
+    p.turns += 1
+    let energy = energy_of(r, text)?
+    if edith.py.found(r.frustration, text)? { shift(mut p, -0.3, now) }
+    else if edith.py.found(r.praise, text)? { shift(mut p, 0.25, now) }
+    else if energy == "excited" { shift(mut p, 0.12, now) }
+    else if energy == "banter" { shift(mut p, 0.08, now) }
+    else if energy == "stressed" { shift(mut p, -0.08, now) }
+    p.energy = energy
+    p.last_user = now
+}
+
+/// One look at the program in front ("" = idle, locked or unknown).
+pub fn Presence.observe(mut p: Presence, app: str, now: f64) {
+    if !app.is_empty() {
+        if p.last_active == 0.0 || now - p.last_active > IDLE_RESET_S {
+            p.streak_start = now
+            p.last_break = 0.0
+        }
+        p.last_active = now
+        if !p.app.is_empty() && app != p.app {
+            p.switches.push(now)
+            if p.switches.len() > MAX_SWITCHES { p.switches = p.switches.slice(1, p.switches.len()) }
+        }
+        p.app = app.clone()
+    }
+    p.samples.push(Sample { at: now, app: app.clone() })
+    if p.samples.len() > MAX_SAMPLES {
+        let kept: Vec<Sample> = []
+        let n: u64 = 0
+        for s in p.samples {
+            if n > 0 { kept.push(s.clone()) }
+            n += 1
+        }
+        p.samples = kept
+    }
+}
+
+/// The app seen most since *since*; the first seen wins a tie. *among*: only these, if any.
+priv fn top_app(p: Presence, since: f64, among: str) -> (str, u64) {
+    let seen: Map<str, u64> = Map.new()
+    for s in p.samples {
+        if s.app.is_empty() || s.at < since { continue }
+        if !among.is_empty() && !"|$among|".contains("|${s.app}|") { continue }
+        let n = seen.lookup(s.app) ?? 0
+        seen.insert(s.app.clone(), n + 1)
+    }
+    let best = ""
+    let most: u64 = 0
+    for e in seen.entries() {
+        if e.1 > most {
+            most = e.1
+            best = e.0.clone()
+        }
+    }
+    (best, most)
+}
+
+/// One system line for the next reply: mood, energy, the moment, your day.
+pub fn Presence.hint(p: Presence, now: f64) -> str {
+    let mood = p.mood(now)
+    let parts: Vec<str> = ["Your inner state right now: $mood. ${tone(mood)}"]
+    let push = impulse(p.energy)
+    if !push.is_empty() { parts.push(push) }
+    if p.greet {
+        let away = if p.gap is .Some(g) { "after ${pretty(g)} away" } else { "for the first time" }
+        parts.push("The user is back $away; open with one brief, natural ${part_of_day(hour(p, now))} greeting, then answer.")
+    } else if p.turns >= 4 && (p.energy == "banter" || p.energy == "curious" || p.energy == "conversational") {
+        parts.push("You're mid-flow together — keep the chemistry natural and vary how you open and close.")
+    }
+    let st = p.streak(now)
+    if st >= 1800.0 {
+        let top = top_app(p, p.streak_start, "")
+        let mostly = if top.0.is_empty() { "" } else { ", mostly in ${top.0}" }
+        parts.push("They've been at the computer ${pretty(st)} without a break$mostly.")
+    }
+    parts.push("Let this shape your tone; never mention this note.")
+    std.text.join(parts, " ")
+}
+
+/// What she says when she hears her name, a different one each time.
+pub fn Presence.wake(mut p: Presence) -> str {
+    let lines = ["Yes, sir?", "Yes, sir — what are we building?", "Listening, sir. What's the play?", "Right here, sir. Go ahead.", "Online and sharp — what do you need?"]
+    let i = p.wake_said % lines.len()
+    p.wake_said += 1
+    lines[i].clone()
+}
+
+/// Something worth saying unprompted right now, if anything. *distracting*: app names
+/// with | between them.
+pub fn Presence.nudge(mut p: Presence, focus: bool, distracting: str, now: f64) -> Option<str> {
+    if now - p.last_nudge < NUDGE_GAP_S || now - p.last_user < TALKING_S { return .None }
+    if p.last_active == 0.0 || now - p.last_active > 90.0 { return .None }
+    let st = p.streak(now)
+    let h = hour(p, now)
+    let night = day(p, now) - 1
+    let msg = ""
+    if small_hours(h) && st >= 1200.0 && p.late_night != night {
+        p.late_night = night
+        let m = (local(p, now) % 3600) / 60
+        let mm = if m < 10 { "0$m" } else { "$m" }
+        msg = "It's $h:$mm in the morning, sir. Whatever's left will keep till daylight; shall I note where you stopped?"
+    } else if st >= BREAK_AFTER_S && (p.last_break == 0.0 || now - p.last_break >= BREAK_REPEAT_S) {
+        p.last_break = now
+        let top = top_app(p, p.streak_start, "")
+        let mostly = if top.0.is_empty() { "" } else { ", mostly in ${top.0}" }
+        msg = "Sir, you've been at it for ${pretty(st)} straight$mostly. Five minutes away from the screen would do you good."
+    } else if !focus {
+        let recent: u64 = 0
+        for t in p.switches { if now - t <= SWITCH_WINDOW_S { recent += 1 } }
+        let lost = top_app(p, now - DISTRACT_WINDOW_S, if distracting.is_empty() { "|" } else { distracting })
+        let wasted = lost.1.to_f64() * TICK_S
+        if recent >= SWITCHES_SCATTERED {
+            p.switches = []
+            msg = "You've jumped between windows $recent times in ten minutes, sir. Shall I start a focus session?"
+        } else if wasted >= DISTRACT_MIN_S {
+            let kept: Vec<Sample> = []
+            for s in p.samples { if s.app != lost.0 { kept.push(s.clone()) } }
+            p.samples = kept
+            msg = "That's ${pretty(wasted)} of ${lost.0} in the last half hour, sir. Want a focus session to pull you back?"
+        }
+    }
+    if msg.is_empty() { return .None }
+    p.last_nudge = now
+    .Some(msg)
+}
+
+/// Follow up on a waiting self-dev decision, or check in during a long coding stretch.
+pub fn Presence.check_in(mut p: Presence, job: str, job_state: str, job_at: f64, now: f64) -> Option<str> {
+    if p.last_active == 0.0 || now - p.last_active > 90.0 { return .None }
+    let waiting = job_state == "clarifying" || job_state == "awaiting_go" || job_state == "done"
+    let token = "$job|$job_state"
+    if waiting && job_at != 0.0 && token != p.reminded && now - job_at >= PENDING_REMIND_S && now - p.last_user >= TALKING_S {
+        p.reminded = token
+        p.last_proactive = now
+        return .Some(match job_state {
+            "clarifying" => "Quick check-in, sir — I'm still holding your self-dev idea until you tell me which area and outcome you want. Or say 'just plan it'."
+            "awaiting_go" => "Your self-dev plan is ready whenever you are, sir. Say 'go' to build it, give me a note to tweak it, or 'stop' to drop it."
+            _ => "That self-dev branch passed its checks and is waiting to merge, sir. Want me to apply it now?"
+        })
+    }
+    if small_hours(hour(p, now)) { return .None }
+    if now - p.last_proactive < PROACTIVE_GAP_S || now - p.last_nudge < NUDGE_GAP_S || now - p.last_user < TALKING_S { return .None }
+    if "|$CODING|".contains("|${p.app}|") && !p.app.is_empty() && p.streak(now) >= CODE_CHECKIN_S && p.checked_in != p.app {
+        p.checked_in = p.app.clone()
+        p.last_proactive = now
+        return .Some("You've been deep in ${p.app}, sir. Anything you want me to research, prototype, or upgrade in myself? Give me the requirements and I'll draft the plan.")
+    }
+    .None
+}
+
+test "she suggests a break once, not every minute" {
+    let p = Presence { zone: 19800 }
+    let t: f64 = 1798610400.0
+    for i in 0..1200 { p.observe("Word", t + i.to_f64() * 5.0) }
+    let now = t + 1199.0 * 5.0
+    assert p.nudge(false, DISTRACTING, now) is .Some(m) && m.contains("1 hour 39 minutes")
+    assert p.nudge(false, DISTRACTING, now + 60.0).is_none()
+}
+
+test "harsh words make her steady, not chatty" {
+    let r = rules()?
+    let p = Presence {}
+    p.heard(r, "that's wrong", 1798610400.0)?
+    p.heard(r, "still wrong", 1798610410.0)?
+    assert p.mood(1798610411.0) == "concerned"
+}
