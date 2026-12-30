@@ -50,6 +50,8 @@ def make_ears(monkeypatch, text):
     ears.app = app
     ears.wake = STT("")  # the quick end-of-turn look
     monkeypatch.setattr(d.voice_id, "is_owner", lambda audio, follow_up=False: True)
+    app.captions = []  # what the HUD would show; nothing is posted from a test
+    monkeypatch.setattr(d, "report_caption", lambda *a: app.captions.append(a))
     monkeypatch.setattr(
         d.threading,
         "Thread",
@@ -66,6 +68,7 @@ def test_words_without_her_name_are_ignored(monkeypatch):
     ears, app, asked, _, stt = make_ears(monkeypatch, "I'm trying to get away.")
     ears._hear(Stream(), stt, frames(), 300.0, wake_word=False)
     assert asked == []
+    assert app.captions == []  # and never shown on screen
 
 
 def test_edith_then_command_runs(monkeypatch):

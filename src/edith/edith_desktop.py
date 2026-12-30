@@ -444,6 +444,19 @@ def report_state(state: str) -> None:
     threading.Thread(target=post, daemon=True).start()
 
 
+def report_caption(who: str, text: str) -> None:
+    """Send the words just heard ("you") or being said ("edith") to the HUD's captions."""
+
+    def post():
+        try:
+            body = {"caption": {"who": who, "text": text}}
+            httpx.post(f"{API}/v1/edith/presence", json=body, timeout=2)
+        except Exception:
+            pass
+
+    threading.Thread(target=post, daemon=True).start()
+
+
 # -- voice out ------------------------------------------------------------------------
 
 # PortAudio is reset after a mic error; playback must not run while that happens.
@@ -611,7 +624,8 @@ class Mouth:
             self.said.append((time.time(), text))
             from edith.live import latency
 
-            def started(aside=sound.aside) -> None:
+            def started(aside=sound.aside, line=text) -> None:
+                report_caption("edith", line)
                 if not aside:
                     latency.mark("first_audio")  # only the turn's first sentence counts
 
@@ -1212,6 +1226,7 @@ class Ears:
         if not voice_id.is_owner(audio, follow_up=armed):
             log.info("Ignored: not the owner's voice")
             return
+        report_caption("you", text)
         if _LEARN.search(text):
             open_hud()
         if self.app.mouth.echo(text):

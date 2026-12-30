@@ -5690,6 +5690,10 @@ def edith_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any]
     _check(request, json_body=True)
     from edith.server import sentinel_mode
 
+    if isinstance(body.get("caption"), dict):  # the words, for the HUD's captions
+        cap = body["caption"]
+        sentinel_mode.set_caption(str(cap.get("who")), str(cap.get("text", "")))
+        return {"ok": True}
     sentinel_mode.set_presence(str(body.get("state", "idle"))[:20])
     if isinstance(body.get("latency"), dict):  # the desktop voice's turn timings
         _DESK_LATENCY.clear()

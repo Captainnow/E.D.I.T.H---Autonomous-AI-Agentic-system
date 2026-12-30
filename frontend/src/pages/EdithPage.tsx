@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { Check, ChevronDown, CircleDashed, Crosshair, Eye, GraduationCap, Hand, History, Mic, MicOff, OctagonX, Pause, Play, RefreshCw, Send, Settings2, Square, Trash2, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, CircleDashed, Crosshair, Eye, GraduationCap, Hand, History, Maximize2, Mic, MicOff, Minimize2, OctagonX, Pause, Play, RefreshCw, Send, Settings2, Square, Trash2, TriangleAlert, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, clearHistory, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { fetchBrainStatus, probeBrainProviders, saveBrainKey, setBrainConfig, type BrainRaceMode, type BrainStatus } from '../lib/brain';
@@ -11,7 +11,8 @@ import { monthStats } from '../lib/supportStats';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { Earcons, cueForDesktop, modeForDesktop, type Cue, type Mode } from '../lib/earcons';
-import { HoloCore } from '../lib/holoCore';
+import { captionShown, type Caption } from '../lib/captions';
+import { HoloCore, ORB_BLUE } from '../lib/holoCore';
 import { EdithTour, VOICE } from '../components/EdithTour';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { resolveOrbState, splitStatusFrames, type Effort, type OrbEvent } from '../lib/orbStates';
@@ -31,6 +32,7 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'edith' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
+  orb: { label: 'Orb blue', c: ORB_BLUE },
   holo: { label: 'Holo blue', c: '#2ec5ff' },
   stark: { label: 'Stark gold', c: '#e8b45a' },
   optic: { label: 'Optic cyan', c: '#5ee7ff' },
@@ -72,12 +74,13 @@ type Settings = {
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while EDITH speaks interrupts it
   orb: 'lens' | 'neural' | 'classic'; // lens = optical reticle, neural = particle orb (WebGL), classic = filament web
+  captions: boolean; // your words and hers under the orb
   sounds: boolean; // interface cues: listening, working, task done, waiting for your yes
   soundVolume: number; // 0..1
 };
 
 const DEFAULTS: Settings = {
-  accent: 'holo',
+  accent: 'orb',
   ears: 'browser',
   lang: 'en-IN',
   engine: 'edith',
@@ -93,6 +96,7 @@ const DEFAULTS: Settings = {
   pauseMs: 1600,
   bargeIn: true,
   orb: 'lens',
+  captions: true,
   sounds: true,
   soundVolume: 0.5,
 };
@@ -150,11 +154,11 @@ function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('edith.settings') || '{}');
     // Move older saved settings onto EDITH's voice, Optic colour and lens core once.
-    if (saved.edith !== 3 && saved.edith !== 4) Object.assign(saved, { engine: 'edith', orb: 'lens' });
+    if (![3, 4, 5, 6].includes(saved.edith)) Object.assign(saved, { engine: 'edith', orb: 'lens' });
     // Stark Lens redesign: gold once, then the user's own choice sticks.
-    if (saved.edith !== 4 && saved.edith !== 5) Object.assign(saved, { edith: 4 });
-    // Holographic redesign: blue once, then the user's own choice sticks.
-    if (saved.edith !== 5) Object.assign(saved, { edith: 5, accent: 'holo' });
+    if (![4, 5, 6].includes(saved.edith)) Object.assign(saved, { edith: 4 });
+    // Ribbon orb redesign: its blue once, then the user's own choice sticks.
+    if (saved.edith !== 6) Object.assign(saved, { edith: 6, accent: 'orb' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (!['lens', 'neural', 'classic'].includes(saved.orb)) delete saved.orb;
     if (!(saved.accent in ACCENTS)) delete saved.accent;
@@ -603,6 +607,9 @@ export function EdithPage() {
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
+  // Captions: the last thing you said and the sentence she is saying now (this window's voice or the desktop app's).
+  const [youSaid, setYouSaid] = useState<Caption | null>(null);
+  const [sheSays, setSheSays] = useState<Caption | null>(null);
 
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
@@ -629,6 +636,9 @@ export function EdithPage() {
   // The living aura under the moments: it answers her state, not single events.
   // Her own phase in this window wins; the desktop app's wake-word voice fills in when this window is idle.
   const deskModeRef = useRef<Mode>('idle');
+  // The desktop app's voice, for the orb and status while this window's own voice is idle.
+  const [deskPhase, setDeskPhase] = useState<Phase>('idle');
+  const deskPhaseRef = useRef<Phase>('idle');
   const bedRef = useRef<() => void>(() => undefined);
   bedRef.current = () => {
     const e = earRef.current;
@@ -663,17 +673,34 @@ export function EdithPage() {
   // The desktop app's ears (wake word): listening and working cues for them too.
   useEffect(() => {
     let prev = 'idle';
+    const capSeen = { you: 0, edith: 0 };
+    const PHASES: Record<string, Phase> = { hearing: 'listening', follow: 'listening', thinking: 'thinking', speaking: 'speaking' };
+    const follow = (state: string) => {
+      deskPhaseRef.current = PHASES[state] ?? 'idle';
+      setDeskPhase(deskPhaseRef.current);
+    };
     const id = setInterval(() => {
       fetch(hub() + '/v1/edith/presence', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           const next = String(d?.state ?? 'idle');
+          // What the desktop app heard or is saying, shown while this window isn't the one talking.
+          for (const [who, set] of [['you', setYouSaid], ['edith', setSheSays]] as const) {
+            const cap = d?.captions?.[who];
+            if (!cap || cap.seq === capSeen[who]) continue;
+            capSeen[who] = cap.seq;
+            if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') continue;
+            if (who === 'you') setSheSays(null); // a new turn
+            set({ text: String(cap.text), at: Date.now() });
+          }
           const c = cueForDesktop(prev, next);
           if (c) cueRef.current(c);
           deskModeRef.current = modeForDesktop(next);
+          follow(next);
           prev = next;
         })
         .catch(() => {
+          follow('idle');
           deskModeRef.current = 'idle'; // server gone: no texture left humming
         });
       bedRef.current(); // also ends the listening aura when the armed window runs out
@@ -1072,6 +1099,8 @@ export function EdithPage() {
       cueRef.current('process'); // the command was taken: she's on it
       let acted = false; // did this reply act on the PC (a task)?
       say({ role: 'user', text });
+      setYouSaid({ text, at: Date.now() });
+      setSheSays(null);
       setMission({ ask: text, at: Date.now(), steps: [], done: false });
       if (LEARN_VOICE.test(text)) setTour(VOICE);
 
@@ -1114,6 +1143,7 @@ export function EdithPage() {
           const blob = await audio;
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
+          setSheSays({ text: clean, at: Date.now() });
           if (engine !== 'browser' && blob) {
             try {
               await playKokoro(blob, runId);
@@ -1296,6 +1326,7 @@ export function EdithPage() {
       go('speaking');
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
+        setSheSays({ text: part.trim(), at: Date.now() });
         if (s.engine !== 'browser') {
           const blob = await (s.engine === 'edith'
             ? edithSpeech(part)
@@ -1674,8 +1705,7 @@ export function EdithPage() {
   // ------------------------------------------------------- VAD + spectrum loop
   useEffect(() => {
     const canvas = canvasRef.current!;
-    // The v3 neural orb needs WebGL2; without it (or if chosen in Settings) the classic web is drawn.
-    // One core: the holographic reactor (2D canvas, no WebGL needed).
+    // One core: the ring of light ribbons (2D canvas, no WebGL needed).
     const core = new HoloCore();
     const g = canvas.getContext('2d');
     const buf = new Float32Array(1024);
@@ -1722,7 +1752,8 @@ export function EdithPage() {
       const speakingLevel = outAnalyserRef.current && sourceRef.current
         ? rms(outAnalyserRef.current) * 4
         : 0.35 + 0.25 * Math.sin(t / 90) * Math.sin(t / 233);
-      const target = p === 'speaking' ? speakingLevel : p === 'listening' ? micLevel * 6 : 0;
+      const shown = p === 'idle' ? deskPhaseRef.current : p;
+      const target = shown === 'speaking' ? speakingLevel : p === 'listening' ? micLevel * 6 : 0;
       levelRef.current += (Math.min(target, 1) - levelRef.current) * 0.25;
       const lvl = levelRef.current;
       if (t - auraAt > 50) {
@@ -1736,12 +1767,12 @@ export function EdithPage() {
         canvas.width = canvas.height = Math.round(size * dpr);
       }
 
-      if (!g) return;
+      if (!g || document.hidden) return; // voice detection goes on in a hidden tab; drawing doesn't
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       const o = orbRef.current;
       core.draw(g, size, {
         t,
-        state: resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t }),
+        state: resolveOrbState({ phase: shown, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t }),
         level: lvl,
         acting: actingRef.current,
         accent: ACCENTS[settingsRef.current.accent].c,
@@ -1775,6 +1806,8 @@ export function EdithPage() {
     thinking: 'Processing',
     speaking: 'Speaking',
   }[phase];
+  const shownPhase = phase === 'idle' ? deskPhase : phase;
+  const shownStatus = phase === 'idle' && deskPhase !== 'idle' ? { listening: 'Listening', thinking: 'Processing', speaking: 'Speaking' }[deskPhase] : statusText;
   const busy = phase === 'thinking' || phase === 'speaking' || taskOn;
   const acting = taskOn || !!pilot;
   const missionState: 'live' | 'done' | 'stopped' = !mission ? 'done' : mission.done && !taskOn ? 'done' : busy ? 'live' : 'stopped';
@@ -1784,7 +1817,7 @@ export function EdithPage() {
 
   return (
     <div
-      className={`jv jv-${phase} ${acting ? 'jv-acting' : ''} ${still ? 'jv-still' : ''} ${vision && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
+      className={`jv jv-${shownPhase} ${acting ? 'jv-acting' : ''} ${still ? 'jv-still' : ''} ${vision && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
       {vision && (
@@ -1799,7 +1832,7 @@ export function EdithPage() {
           }}
         />
       )}
-      {vision && visionFloat === 'none' && (
+      {vision && visionFloat === 'none' && settings.captions && (
         <div className="jv-captions" aria-live="polite">
           {[...log]
             .filter((l) => l.role !== 'system')
@@ -1812,15 +1845,12 @@ export function EdithPage() {
         </div>
       )}
       <style>{CSS}</style>
-      <div className="jv-holo" aria-hidden />
       {/* Boot: the rings draw in and lock, then the credit. On every launch and in every screen recording. */}
       <div className="jv-splash" aria-hidden>
         <svg viewBox="0 0 200 200" className="jv-boot">
-          <circle cx="100" cy="100" r="70" className="jv-boot-ring" />
-          <circle cx="100" cy="100" r="56" className="jv-boot-ring jv-boot-ring2" />
-          <circle cx="100" cy="100" r="40" className="jv-boot-ring jv-boot-ring3" />
-          <path d="M100 74 L122.5 87 V113 L100 126 L77.5 113 V87 Z" className="jv-boot-hex" />
-          <path d="M100 90 L109 106 H91 Z" className="jv-boot-tri" />
+          <ellipse cx="100" cy="100" rx="74" ry="64" className="jv-boot-ring" />
+          <ellipse cx="100" cy="100" rx="74" ry="64" className="jv-boot-ring jv-boot-ring2" />
+          <ellipse cx="100" cy="100" rx="74" ry="64" className="jv-boot-ring jv-boot-ring3" />
         </svg>
         <div className="jv-brand">E.D.I.T.H</div>
         <div className="jv-sub">Designed by {CREATOR}</div>
@@ -1880,23 +1910,31 @@ export function EdithPage() {
             />
           </div>
 
-          <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Comms">
+          <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''} ${folded.logTall ? 'jv-tall' : ''}`} aria-label="Transcript">
             <div className="jv-log-head">
               <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-                <h2>Comms</h2>
+                <h2>Transcript</h2>
                 {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
                 <ChevronDown className="jv-chev" size={16} aria-hidden />
               </button>
               {!folded.log && log.some((l) => l.role !== 'system') && (
                 <div className="jv-log-acts">
+                  <button
+                    className="jv-mini-btn"
+                    title={folded.logTall ? 'Make the transcript small' : 'Make the transcript tall'}
+                    aria-label="Tall transcript"
+                    aria-pressed={!!folded.logTall}
+                    onClick={() => fold('logTall')}
+                  >
+                    {folded.logTall ? <Minimize2 size={12} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
+                  </button>
                   {log.filter((l) => l.role !== 'system').length > 12 && (
                     <button className="jv-mini-btn" title="Keep only the last 10 messages" onClick={() => void doClearChat(10)}>
                       Trim
                     </button>
                   )}
-                  <button className="jv-mini-btn" title="Clear chat and archive transcript" aria-label="Clear chat" onClick={() => void doClearChat(0)}>
+                  <button className="jv-mini-btn" title="Clear the chat and archive the transcript" aria-label="Clear chat" onClick={() => void doClearChat(0)}>
                     <Trash2 size={12} aria-hidden />
-                    Clear
                   </button>
                 </div>
               )}
@@ -1919,15 +1957,9 @@ export function EdithPage() {
 
         <section className="jv-center">
           <div className="jv-reactor">
-            <svg viewBox="0 0 400 400" className="jv-orbits" aria-hidden>
-              <circle className="jv-orbit jv-orbit-a" cx="200" cy="200" r="196" />
-              <circle className="jv-orbit jv-orbit-b" cx="200" cy="200" r="188" />
-              <circle className="jv-orbit jv-orbit-c" cx="200" cy="200" r="178" />
-            </svg>
             <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
               <canvas ref={canvasRef} className="jv-canvas" />
             </button>
-            <div className="jv-core-time jv-num" aria-hidden>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
 
             <ul className="jv-arc jv-arc-l" aria-label="System diagnostics">
               {[
@@ -1986,10 +2018,20 @@ export function EdithPage() {
           <div className="jv-readout">
             <div className="jv-status" role="status">
               <span className="jv-dot" />
-              {acting && phase !== 'speaking' ? (pilot ? 'Pilot engaged' : 'Executing') : statusText}
+              {acting && shownPhase !== 'speaking' ? (pilot ? 'Pilot engaged' : 'Executing') : shownStatus}
             </div>
             {acting && (focusOn || pilot) && <div className="jv-target">Target · {pilot ? pilot.slice(0, 40) : focusOn}</div>}
-            <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
+            {settings.captions && (
+              // The transcript is the one live region for screen readers; these lines repeat it for the eyes.
+              <div className="jv-cc" aria-hidden>
+                <p className={`jv-cc-you ${heardLive ? 'jv-cc-now' : ''}`}>
+                  {(heardLive || captionShown(youSaid, shownPhase, now.getTime())) && <><b>You</b>{heardLive || youSaid?.text}</>}
+                </p>
+                <p className="jv-cc-edith">
+                  {captionShown(sheSays, shownPhase, now.getTime()) && <span key={sheSays?.at}><b>EDITH</b>{sheSays?.text}</span>}
+                </p>
+              </div>
+            )}
           </div>
           {(learn.on || learnAsk) && !onPhone() && (
             <div className="jv-learnbox">
@@ -2847,6 +2889,11 @@ export function EdithPage() {
             </label>
 
             <label className="jv-check">
+              <input type="checkbox" checked={settings.captions} onChange={(e) => update({ captions: e.target.checked })} />
+              Captions: your words and hers under the orb
+            </label>
+
+            <label className="jv-check">
               <input type="checkbox" checked={settings.sounds} onChange={(e) => update({ sounds: e.target.checked })} />
               Interface sounds: listening, working, task done, waiting for your yes
             </label>
@@ -3093,8 +3140,8 @@ function Meter({ label, pct, value, spark, mini, warn = 'high' }: { label: strin
 }
 
 const CSS = `
-/* ---- Holo Command: E.D.I.T.H's command centre. Deep navy, holographic blue (the accent)
-   for everything live, cool white for reading. Rings and arcs report real numbers.
+/* ---- E.D.I.T.H's command centre. A black room lit by the ribbon orb: its blue (the accent)
+   for everything live, amber where a task has her, cool white for reading.
    Barlow Condensed for labels, system UI for reading, JetBrains Mono for numbers. See DESIGN.md. ---- */
 @font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-500.woff2) format("woff2");font-weight:500;font-display:swap}
 @font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-600.woff2) format("woff2");font-weight:600;font-display:swap}
@@ -3102,13 +3149,13 @@ const CSS = `
 @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-400.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-500.woff2) format("woff2");font-weight:500;font-display:swap}
 @property --value{syntax:"<number>";inherits:true;initial-value:0}
-.jv{--bg:#020a14;--ink:#d6f3ff;--muted:#86aec6;--faint:color-mix(in srgb,var(--acc) 26%,transparent);--hair:color-mix(in srgb,var(--acc) 12%,transparent);
-  --warn:#ffb020;--danger:#ff4d4d;--ok:#5ef2a6;--panel:color-mix(in srgb,#0a2a44 46%,transparent);--line:var(--faint);--text:var(--ink);
+.jv{--bg:#020207;--ink:#e6e9ff;--muted:#9aa2cc;--amber:#ffc56b;--faint:color-mix(in srgb,var(--acc) 26%,transparent);--hair:color-mix(in srgb,var(--acc) 12%,transparent);
+  --warn:#ffb020;--danger:#ff4d4d;--ok:#5ef2a6;--panel:color-mix(in srgb,#10132e 58%,transparent);--line:var(--faint);--text:var(--ink);
   --label:"Barlow Condensed","Bahnschrift","Segoe UI Variable","Segoe UI",sans-serif;
   --mono:"JetBrains Mono","Cascadia Mono",Consolas,ui-monospace,monospace;
   --ease:cubic-bezier(.16,1,.3,1);--glow:0 0 10px color-mix(in srgb,var(--acc) 45%,transparent);
   position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;color:var(--ink);
-  background:radial-gradient(ellipse 55% 60% at 50% 46%,#0b3352 0%,#06213a 34%,var(--bg) 72%);
+  background:radial-gradient(ellipse 46% 54% at 50% 40%,#070820 0%,#050616 42%,var(--bg) 78%);
   font:15px/1.5 "Segoe UI Variable Text","Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;
   caret-color:var(--acc);scrollbar-color:var(--faint) transparent;accent-color:var(--acc)}
 .jv *{box-sizing:border-box}
@@ -3117,26 +3164,19 @@ const CSS = `
 .jv-num,.jv time{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
-/* the room: a faint grid of light under everything */
-.jv-holo{position:absolute;inset:0;pointer-events:none;z-index:0;
-  background-image:linear-gradient(color-mix(in srgb,var(--acc) 7%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 7%,transparent) 1px,transparent 1px);
-  background-size:48px 48px;mask-image:radial-gradient(ellipse 70% 70% at 50% 48%,#000 20%,transparent 80%)}
 .jv-top,.jv-stage,.jv-dock{position:relative;z-index:1}
 
 /* ---- boot ---- */
 .jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
-  background:radial-gradient(ellipse at center,#06213a,var(--bg) 70%);pointer-events:none;animation:jv-splash 3s var(--ease) forwards}
+  background:radial-gradient(ellipse at center,#0c0d34,var(--bg) 70%);pointer-events:none;animation:jv-splash 3s var(--ease) forwards}
 .jv-boot{width:180px;height:180px;fill:none;stroke:var(--acc);stroke-width:1.5;filter:drop-shadow(var(--glow))}
-.jv-boot-ring{stroke-dasharray:440;stroke-dashoffset:440;animation:jv-draw 1s var(--ease) .1s forwards}
-.jv-boot-ring2{stroke-width:5;stroke-dasharray:14 6;stroke-dashoffset:0;opacity:0;transform-origin:100px 100px;animation:jv-in .5s var(--ease) .6s forwards}
-.jv-boot-ring3{animation-delay:.35s}
-.jv-boot-hex{stroke-width:2;opacity:0;animation:jv-in .4s var(--ease) 1.05s forwards}
-.jv-boot-tri{stroke-width:2;fill:var(--acc);fill-opacity:0;animation:jv-fill .4s ease-out 1.35s forwards}
+.jv-boot-ring{stroke-width:3;stroke-dasharray:440;stroke-dashoffset:440;transform-origin:100px 100px;animation:jv-draw 1.1s var(--ease) .1s forwards}
+.jv-boot-ring2{rotate:60deg;stroke:color-mix(in srgb,var(--acc) 40%,#fff);animation-delay:.3s}
+.jv-boot-ring3{rotate:120deg;stroke-width:1.5;stroke:var(--amber);animation-delay:.5s}
 .jv-splash .jv-brand{font-size:32px;opacity:0;animation:jv-in .5s var(--ease) 1.2s forwards}
 .jv-splash .jv-sub{opacity:0;animation:jv-in .5s var(--ease) 1.5s forwards}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
 @keyframes jv-draw{to{stroke-dashoffset:0}}
-@keyframes jv-fill{to{fill-opacity:.9}}
 @keyframes jv-in{from{opacity:0;translate:0 6px}to{opacity:1;translate:0 0}}
 @keyframes jv-splash{0%,80%{opacity:1}100%{opacity:0;visibility:hidden}}
 
@@ -3158,7 +3198,9 @@ const CSS = `
 /* ---- stage ---- */
 .jv-stage{display:grid;grid-template-columns:minmax(260px,300px) minmax(0,1fr) minmax(300px,350px);gap:24px;padding:4px 28px 0;min-height:0}
 .jv-col{display:flex;flex-direction:column;gap:14px;min-height:0}
-.jv-col-l .jv-log{flex:1 1 auto;min-height:120px}
+.jv-col-l .jv-log{flex:0 1 auto;height:196px;min-height:110px;margin-top:auto}
+.jv-col-l .jv-log.jv-tall{flex:1 1 auto;height:auto}
+.jv-col-l .jv-log.jv-folded{height:auto;min-height:0}
 .jv-col-r{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
 .jv-col-r .jv-mission{flex:1 0 auto}
 .jv-col-r>.jv-panel:not(.jv-mission){flex:none}
@@ -3194,7 +3236,7 @@ progress.jv-ring{--size:76px;--thick:6px;--fill:var(--acc);--track:var(--hair);a
   border-radius:50%;border:var(--thick) solid transparent;background:conic-gradient(var(--fill) calc(var(--value) * 1%),var(--track) 0) border-box;
   background-clip:border-area;transition:--value 0s;filter:drop-shadow(0 0 4px color-mix(in srgb,var(--acc) 40%,transparent))}
 @media (prefers-reduced-motion:no-preference){progress.jv-ring{transition-duration:.6s}}
-@supports not (background-clip:border-area){progress.jv-ring{border:0;mask-image:radial-gradient(transparent calc(50% - var(--thick)),#000 calc(50% - var(--thick) + .5px))}}
+@supports not (background-clip:border-area){progress.jv-ring{border:0;mask-image:radial-gradient(closest-side,transparent calc(100% - var(--thick)),#000 calc(100% - var(--thick) + .5px))}}
 progress.jv-ring::-webkit-progress-bar,progress.jv-ring::-webkit-progress-value{display:none;background:none}
 progress.jv-ring::-moz-progress-bar{display:none;background:none}
 @media (forced-colors:active){progress.jv-ring{forced-color-adjust:none;--fill:CanvasText;--track:Canvas}}
@@ -3209,48 +3251,36 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 .jv-hot progress.jv-ring{--fill:var(--warn)}
 .jv-hot .jv-gauge-in b{color:var(--warn)}
 
-/* Comms */
+/* Transcript: small by default, tall on request */
 .jv-log-head{display:flex;align-items:center;gap:8px}
 .jv-log-head .jv-fold{flex:1;min-width:0}
 .jv-log-acts{display:flex;gap:6px;flex:none}
 .jv-mini-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--faint);background:transparent;color:var(--muted);
   font:600 11.5px/1 var(--label);letter-spacing:.14em;text-transform:uppercase;cursor:pointer;transition:color .16s,border-color .16s}
 .jv-mini-btn:hover:not(:disabled){color:var(--ink);border-color:var(--acc)}
-.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin}
-.jv-line{flex:none;margin:0;font-size:14px;line-height:1.5;color:var(--ink)}
+.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:7px;padding-right:6px;scrollbar-width:thin}
+.jv-line{flex:none;margin:0;font-size:13px;line-height:1.45;color:var(--ink)}
 @media (prefers-reduced-motion:no-preference){.jv-line{animation:jv-in .3s var(--ease)}}
-.jv-line b{display:block;margin-bottom:2px;font:600 11.5px/1.5 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--muted)}
+.jv-line b{margin-right:8px;font:600 11.5px/1 var(--label);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 .jv-edith b{color:var(--acc)}
 .jv-user{color:color-mix(in srgb,var(--ink) 80%,var(--muted))}
-.jv-system{color:var(--muted);font-size:13px}
+.jv-system{color:var(--muted)}
 .jv-dots{color:var(--acc)}
 @media (prefers-reduced-motion:no-preference){.jv-dots{animation:jv-blink 1s steps(2) infinite}}
 
-/* ---- the reactor ---- */
+/* ---- the orb ---- */
 .jv-center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-width:0;min-height:0}
-.jv-reactor{--d:min(52vh,30vw,480px);position:relative;width:var(--d);aspect-ratio:1;flex:none;margin:0 auto}
-.jv-orbits{position:absolute;inset:-8%;width:116%;height:116%;fill:none;stroke:var(--acc);pointer-events:none;overflow:visible}
-.jv-orbit{transform-origin:200px 200px;rotate:0deg}
-.jv-orbit-a{stroke-width:1;stroke-dasharray:2 10;opacity:.5}
-.jv-orbit-b{stroke-width:3;stroke-dasharray:120 40 30 40;opacity:.35}
-.jv-orbit-c{stroke-width:1;stroke-dasharray:420 60;opacity:.4}
-@media (prefers-reduced-motion:no-preference){
-  .jv-orbit-a{animation:jv-spin 90s linear infinite}
-  .jv-orbit-b{animation:jv-spin 40s linear infinite reverse}
-  .jv-orbit-c{animation:jv-spin 24s linear infinite}
-  .jv-thinking .jv-orbit-b,.jv-acting .jv-orbit-b{animation-duration:8s}
-}
+.jv-reactor{--d:min(54vh,30vw,560px);position:relative;width:var(--d);aspect-ratio:1;flex:none;margin:0 auto}
 .jv-core{position:absolute;inset:0;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
 .jv-core:focus-visible{outline-offset:-14px}
-.jv-canvas{position:absolute;inset:0;width:100%;height:100%}
-.jv-core-time{position:absolute;left:50%;top:-6%;translate:-50% 0;padding:3px 10px;border:1px solid var(--faint);background:var(--panel);font-size:13px;color:var(--ink);pointer-events:none}
+.jv-canvas{position:absolute;inset:-9%;width:118%;height:118%}
 
 /* arcs: diagnostics fanned left of the core, modes fanned right */
 .jv-arc{list-style:none;margin:0;padding:0;position:absolute;inset:0;pointer-events:none}
 .jv-arc li{position:absolute;top:calc(50% + sin(var(--a)) * var(--r));translate:0 -50%;pointer-events:auto}
 .jv-arc-l li{--a:calc(-28deg + var(--i) * 14deg);--r:calc(var(--d) * .62);right:calc(50% + cos(var(--a)) * var(--r))}
 .jv-arc-r li{--a:calc(-16deg + var(--i) * 16deg);--r:calc(var(--d) * .62);left:calc(50% + cos(var(--a)) * var(--r))}
-.jv-diag{display:grid;grid-template-columns:44px 92px 82px;align-items:center;gap:8px;padding:5px 10px;border:1px solid var(--hair);background:var(--panel)}
+.jv-diag{display:grid;grid-template-columns:44px 92px 82px;align-items:center;gap:8px;padding:5px 0}
 .jv-diag span{font:600 12px/1 var(--label);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
 .jv-diag i{position:relative;height:5px;background:var(--hair);overflow:hidden}
 .jv-diag i::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--v);background:var(--acc);box-shadow:var(--glow);transition:width .8s var(--ease)}
@@ -3267,14 +3297,24 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 .jv-arc-l li,.jv-arc-r li{opacity:1}
 @media (prefers-reduced-motion:no-preference){.jv-arc li{animation:jv-in .5s var(--ease) both;animation-delay:calc(2.4s + var(--i) * 80ms)}}
 
-.jv-readout{display:flex;flex-direction:column;align-items:center;gap:6px;min-height:58px;margin-top:6px}
+.jv-readout{display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:20px;width:100%}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 16px/1 var(--label);letter-spacing:.36em;text-transform:uppercase;color:var(--ink);margin-right:-.36em;text-shadow:var(--glow)}
 .jv-dot{width:7px;height:7px;background:var(--acc);rotate:45deg;box-shadow:var(--glow)}
 .jv-idle:not(.jv-acting) .jv-dot{background:var(--muted);box-shadow:none}
 @media (prefers-reduced-motion:no-preference){.jv-listening .jv-dot,.jv-speaking .jv-dot,.jv-thinking .jv-dot{animation:jv-blink 1.1s ease-in-out infinite}}
-.jv-acting .jv-status{color:var(--acc)}
+.jv-acting .jv-status{color:var(--amber)}
+.jv-acting .jv-dot{background:var(--amber)}
 .jv-target{font:500 12px/1 var(--mono);color:var(--muted);max-width:52ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-live{min-height:1.4em;max-width:min(56ch,90%);margin:0;text-align:center;font-size:16px;line-height:1.4;color:var(--ink)}
+/* captions: your words, then the sentence she is saying */
+.jv-cc{display:flex;flex-direction:column;align-items:center;gap:4px;width:min(660px,100%);text-align:center}
+.jv-cc p{margin:0;max-width:100%;overflow:hidden;overflow-wrap:anywhere}
+.jv-cc-you{min-height:21px;font-size:15px;line-height:21px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.jv-cc-now{color:var(--ink)}
+.jv-cc-edith{min-height:54px;max-height:81px;font-size:20px;line-height:27px;color:var(--ink);text-wrap:balance}
+.jv-cc b{margin-right:10px;font:600 12.5px/1 var(--label);letter-spacing:.14em;text-transform:uppercase}
+.jv-cc-you b{color:var(--muted)}
+.jv-cc-edith b{color:var(--acc)}
+@media (prefers-reduced-motion:no-preference){.jv-cc-edith span{animation:jv-fade .22s ease-out}}
 .jv-learnbox{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:640px}
 
 /* Learn mode (same controls, holo skin) */
@@ -3436,18 +3476,18 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 @keyframes jv-kill-pulse{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--danger) 24%,transparent)}}
 
 /* the pause button stops every ambient loop; state changes still show */
-.jv-still .jv-orbit,.jv-still .jv-dock-ring::before,.jv-still .jv-pulse-on,.jv-still .jv-dot,.jv-still .jv-step-run .jv-step-icon{animation-play-state:paused!important}
+.jv-still .jv-dock-ring::before,.jv-still .jv-pulse-on,.jv-still .jv-dot,.jv-still .jv-step-run .jv-step-icon{animation-play-state:paused!important}
 
 /* ---- drawers, scrims, dialogs ---- */
 .jv-scrim{position:fixed;inset:0;background:rgba(1,6,12,.66);display:flex;justify-content:flex-end;z-index:10}
 @media (prefers-reduced-motion:no-preference){.jv-scrim{animation:jv-fade .2s ease-out}.jv-drawer{animation:jv-slide .28s var(--ease)}}
-.jv-drawer{width:min(400px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:22px 24px;background:#041424;border-left:1px solid var(--faint);box-shadow:-24px 0 48px -12px rgba(0,0,0,.7)}
+.jv-drawer{width:min(400px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:22px 24px;background:#090a1c;border-left:1px solid var(--faint);box-shadow:-24px 0 48px -12px rgba(0,0,0,.7)}
 .jv-drawer-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--hair)}
 .jv-drawer h2{font-size:15px}
 .jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px;font:600 12px/1 var(--label);letter-spacing:.22em;text-transform:uppercase;color:var(--ink)}
 .jv-drawer output{float:right;color:var(--ink);font-family:var(--mono);font-size:12.5px}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:40px;padding:0 10px;border:1px solid var(--faint);background:#06203a;color:var(--ink);font-size:14.5px}
+.jv-drawer select,.jv-drawer label>input:not([type]){height:40px;padding:0 10px;border:1px solid var(--faint);background:#12142f;color:var(--ink);font-size:14.5px}
 .jv-drawer select:hover,.jv-drawer label>input:not([type]):hover{border-color:var(--acc)}
 .jv-drawer input[type=range]{height:26px}
 .jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:40px;color:var(--ink)!important}
@@ -3476,7 +3516,7 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 .jv-kdot.ok{background:var(--ok)}
 .jv-kdot.bad{background:var(--danger)}
 .jv-key-in{display:flex;gap:6px}
-.jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--faint);background:#06203a;color:var(--ink);font-size:12.5px}
+.jv-key-in input{flex:1;min-width:0;height:32px;padding:0 8px;border:1px solid var(--faint);background:#12142f;color:var(--ink);font-size:12.5px}
 .jv-key-err{color:#ff9a9a;font-size:12px;overflow-wrap:anywhere}
 .jv-tmap-goal{color:var(--muted);font-size:11px}
 .jv-tmap-tiers{display:flex;flex-direction:column;gap:3px;margin-top:2px}
@@ -3495,7 +3535,7 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 
 /* the month dialog */
 .jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(1,6,12,.74)}
-.jv-support{width:min(760px,calc(100% - 32px));max-height:calc(100% - 32px);overflow-y:auto;gap:12px;padding:22px 26px;color:var(--ink);text-align:center;background:#041424}
+.jv-support{width:min(760px,calc(100% - 32px));max-height:calc(100% - 32px);overflow-y:auto;gap:12px;padding:22px 26px;color:var(--ink);text-align:center;background:#090a1c}
 .jv-support-top{display:flex;justify-content:flex-end}
 .jv-support-foot{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
 .jv-support-foot a{color:var(--acc)}
@@ -3510,7 +3550,7 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 .jv-cuppa{display:inline-block;min-width:3.4em;color:var(--acc)}
 
 /* the guided tour (EdithTour) */
-.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--ink);background:#041424}
+.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--ink);background:#090a1c}
 .jv-tour h2{margin:0;font:700 18px/1.2 var(--label);letter-spacing:.2em;text-transform:uppercase;color:var(--ink)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
@@ -3542,10 +3582,9 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 
 /* ---- vision mode ---- */
 .jv-vision-full{background:transparent}
-.jv-vision-full .jv-holo{display:none}
 .jv-vision-full .jv-stage{pointer-events:none}
 .jv-vision-full .jv-stage>*{pointer-events:auto}
-.jv-vision-full .jv-reactor,.jv-vision-full .jv-col,.jv-vision-full .jv-live,.jv-vision-full .jv-sub,.jv-vision-full .jv-hours{visibility:hidden}
+.jv-vision-full .jv-reactor,.jv-vision-full .jv-col,.jv-vision-full .jv-cc,.jv-vision-full .jv-sub,.jv-vision-full .jv-hours{visibility:hidden}
 .jv-vision-full .jv-center{justify-content:flex-end;padding-bottom:6px}
 .jv-vision-full .jv-status{background:rgba(0,0,0,.6);padding:8px 14px}
 .jv-vision-mini>:not(.jv-vis){display:none!important}
@@ -3561,8 +3600,9 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
 /* ---- smaller screens ---- */
 @media (max-width:1679px){
   .jv-stage{grid-template-columns:minmax(230px,250px) minmax(0,1fr) minmax(280px,300px);gap:18px;padding:4px 20px 0}
-  .jv-reactor{--d:min(46vh,23vw,400px)}
+  .jv-reactor{--d:min(44vh,25vw,400px)}
   .jv-arc-l li,.jv-arc-r li{--r:calc(var(--d) * .57)}
+  .jv-center:has(.jv-learn-form) .jv-reactor{--d:min(36vh,25vw,400px)}
   .jv-diag{grid-template-columns:38px 44px 66px;gap:8px;padding:4px 8px}
   .jv-mode{min-width:120px;padding:0 12px}
   .jv-gauges .jv-ring{--size:66px}
@@ -3586,7 +3626,9 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
   .jv-arc-r{position:absolute;top:calc(100% + 14px);left:50%;translate:-50% 0;width:max-content;max-width:94vw;flex-wrap:nowrap;margin:0}
   .jv-mode{min-width:0}
   .jv-stage{padding-bottom:20px}
-  .jv-col-l .jv-log{max-height:40vh}
+  .jv-col-l .jv-log{margin-top:0}
+  .jv-col-l .jv-log.jv-tall{height:60vh}
+  .jv-cc-edith{font-size:18px;line-height:25px}
   .jv-dock{position:sticky;bottom:0;background:linear-gradient(transparent,var(--bg) 30%);gap:6px;padding:14px 8px 10px;flex-wrap:wrap}
   .jv-dock-btn{width:70px}
   .jv-dock-btn.jv-kill{width:84px}
@@ -3598,8 +3640,7 @@ progress.jv-ring::-moz-progress-bar{display:none;background:none}
   .jv-sub{flex-wrap:wrap;row-gap:5px}
   .jv-brainchip{display:none}
   .jv-kbd{display:none}
-  .jv-core-time{display:none}
-  .jv-mode{height:34px;padding:0 10px;gap:6px;font-size:12px;letter-spacing:.12em}
+    .jv-mode{height:34px;padding:0 10px;gap:6px;font-size:12px;letter-spacing:.12em}
   .jv-mode small{display:none}
   .jv-dock{gap:0;padding:12px 4px 8px;flex-wrap:nowrap}
   .jv-dock-btn{width:58px}
