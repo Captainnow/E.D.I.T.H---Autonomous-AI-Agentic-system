@@ -104,6 +104,33 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
 
 # Short lines EDITH says again and again ("Yes, sir?", "One moment, sir."): kept in memory,
 # so they start at once. Like PersonaPlex's voice prompt, prepared before it is needed.
+_SOFT = re.compile(
+    r"\b(sorry|rough|hard day|take your time|get some (rest|sleep)|that hurts|i understand|"
+    r"no rush|it's late|tired)\b",
+    re.I,
+)
+_BRIGHT = re.compile(
+    r"\b(nice|great|nailed it|brilliant|congratulations|finally|love it|well done)\b",
+    re.I,
+)
+
+
+def delivery(text: str) -> tuple[str, str]:
+    """Pace and pitch for one sentence, so she doesn't say everything the same way: a
+    question lifts, good news is quicker, bad news slower and lower. EDITH_EXPRESSIVE=0
+    keeps one steady tone."""
+    rate = int(RATE.rstrip("%"))
+    pitch = int(PITCH.rstrip("Hz"))
+    if os.environ.get("EDITH_EXPRESSIVE", "1") != "0" and not is_hindi(text):
+        if _SOFT.search(text):
+            rate, pitch = rate - 8, pitch - 4
+        elif text.rstrip().endswith("?"):
+            pitch += 6
+        elif text.rstrip().endswith("!") or _BRIGHT.search(text):
+            rate, pitch = rate + 5, pitch + 4
+    return f"{rate:+d}%", f"{pitch:+d}Hz"
+
+
 CACHE_CHARS, CACHE_MAX = 60, 64
 _LINES: collections.OrderedDict[tuple[str, str], np.ndarray] = collections.OrderedDict()
 _LINES_LOCK = threading.Lock()
@@ -165,14 +192,15 @@ def stream(
 
 
 async def _edge_stream(text, voice, out, alive) -> None:  # noqa: ANN001
+    rate, pitch = delivery(text)
     import edge_tts
 
     decode, raw, heard = Mp3Pieces(), b"", False
     async for chunk in edge_tts.Communicate(
         text,
         HINDI_VOICE if is_hindi(text) else voice or VOICE,
-        rate=RATE,
-        pitch=PITCH,
+        rate=rate,
+        pitch=pitch,
     ).stream():
         if not alive():
             return
@@ -234,6 +262,7 @@ def prime(lines, voice: str | None = None) -> None:  # noqa: ANN001
 
 
 def _edge(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
+    rate, pitch = delivery(text)
     import edge_tts
     import soundfile as sf
 
@@ -242,8 +271,8 @@ def _edge(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         async for chunk in edge_tts.Communicate(
             text,
             HINDI_VOICE if is_hindi(text) else voice or VOICE,
-            rate=RATE,
-            pitch=PITCH,
+            rate=rate,
+            pitch=pitch,
         ).stream():
             if chunk["type"] == "audio":
                 buf += chunk["data"]

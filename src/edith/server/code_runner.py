@@ -420,5 +420,9 @@ def execute(action: str, args: dict[str, Any]) -> str:
     if res.get("note"):
         return f"It {res['note']}. {output}"
     if res["exit"] == 0:
-        return "Done." if output in ("", "(no output)") else f"Done. {output}"
+        if output in ("", "(no output)"):
+            return "Done."
+        from edith.server.talk import speakable
+
+        return f"Done. {speakable(output)}"
     return f"It failed (exit code {res['exit']}). {output}"

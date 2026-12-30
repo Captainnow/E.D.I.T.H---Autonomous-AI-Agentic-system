@@ -336,7 +336,7 @@ select = ["E", "F", "I", "W"]
 "src/edith/agents/edith.py" = ["E501"]
 # Newer EDITH desktop modules (screen sight, launcher, neural learner, live voice, focus
 # sessions) follow the same convention: long prompt strings, regexes and UI tables.
-"src/edith/server/{launcher,code_runner,focus_session,self_report,window_lock,task_runner,self_dev,presence,kill_switch,whatsapp}.py" = ["E501"]
+"src/edith/server/{launcher,code_runner,focus_session,self_report,window_lock,task_runner,self_dev,presence,talk,kill_switch,whatsapp}.py" = ["E501"]
 "src/edith/neural_learner/*.py" = ["E501"]
 "src/edith/live_voice/*.py" = ["E501"]
 "src/edith/{voice_id,pilot_cursor}.py" = ["E501"]

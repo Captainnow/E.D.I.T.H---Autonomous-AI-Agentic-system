@@ -101,7 +101,7 @@ const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
-const HISTORY_LIMIT = 12;
+const HISTORY_LIMIT = 20;
 const FRESH_KEY = 'edith.freshFrom'; // history before this (unix s) isn't sent to the model
 const NEW_CHAT = /^\W*(?:(?:hey|hi|ok|okay)\s+)?(?:edith\W+)?(?:please\s+)?(?:(?:clear|wipe|erase|delete|reset)\s+(?:the\s+|my\s+|this\s+)?(?:chat|transcript|history|conversation)|(?:start\s+(?:a\s+)?)?(?:new|fresh)\s+(?:conversation|chat)|fresh\s+start|start\s+over|forget\s+(?:this|our|the)\s+(?:conversation|chat))(?:\s+please)?\W*$/i;
 // Saying just one of these while EDITH talks stops it, with no reply.
@@ -167,8 +167,8 @@ function loadSettings(): Settings {
 function systemPrompt(s: Settings): string {
   const length =
     s.replyStyle === 'short'
-      ? 'Reply in one to three short spoken sentences.'
-      : 'Reply thoroughly but conversationally, in short spoken sentences.';
+      ? 'Keep it short by default, the way people do when they talk, and say more when it matters or when asked.'
+      : 'Explain things fully, but the way you would out loud to a friend.';
   const language =
     s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
@@ -176,8 +176,9 @@ function systemPrompt(s: Settings): string {
         'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
         '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
   return (
-    'Your name is EDITH: a crisp, composed tactical AI partner in the spirit of EDITH and JARVIS, loyal to your creator. ' +
-    'You are speaking out loud: keep replies to one or two short sentences unless asked for more. ' +
+    'Your name is EDITH: a warm, quick, quietly witty AI partner in the spirit of EDITH and JARVIS, loyal to your creator. ' +
+    'You are talking out loud with someone you know well: answer what they said first, use everyday words, have an opinion, ' +
+    'and never recite your abilities or use help-desk phrases. ' +
     'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
     'If asked who you are or who made you, say exactly: I am EDITH, an Artificial Intelligence created by your creator. ' +
     // Without this it gave that line to every question about OmniRoute, models or speed.
@@ -185,7 +186,7 @@ function systemPrompt(s: Settings): string {
     'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
     'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
     `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
-    (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
+    (s.callMe ? `Call the user "${s.callMe}" now and then, the way a friend uses a name, not in every reply. ` : '') +
     `The current time is ${new Date().toLocaleString()}.`
   );
 }

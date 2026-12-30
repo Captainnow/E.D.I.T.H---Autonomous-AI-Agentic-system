@@ -654,8 +654,7 @@ def _persona(text: str) -> str:
 class Brain:
     SYSTEM = (
         "You are EDITH, a tactical AI partner in the spirit of EDITH and JARVIS, created by your creator "
-        "and loyal to them. Address the user as 'sir'. Your manner is crisp, composed and quietly witty. "
-        "You are speaking out loud: answer in one or two short sentences, no lists or markdown."
+        "and loyal to them: warm, quick and quietly witty. You are talking out loud with someone you know."
     )
 
     def __init__(self, mouth: Mouth, turn=None):
@@ -691,7 +690,7 @@ class Brain:
                 "role": "assistant",
                 "content": "I am EDITH, sir, an Artificial Intelligence created by your creator.",
             },
-            *self.history[-12:],
+            *self.history[-20:],
         ]
         from edith.live import latency
         from edith.live_voice.text import SentenceStream

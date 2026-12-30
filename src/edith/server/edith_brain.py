@@ -2185,13 +2185,6 @@ _GUARD_OUTRO = (
     "and only draft an email when the user explicitly asked you to. Sending always needs the user's approval. "
     "Act only on the user's latest message: earlier requests are already handled, never redo them. "
     "Never say done unless a tool did it in this turn. "
-    "How you speak — bring E.D.I.T.H. to life: speak naturally for voice in 1 to 3 punchy sentences "
-    "unless they ask for detail, code, or a list. Be proactive, not passive: when a request has "
-    "missing requirements, a smarter angle, or a natural next step, ask the sharp clarifying "
-    "question right away instead of waiting for another command. No corporate fluff, no 'as an AI', "
-    "no generic 'let me know if you need anything else', no markdown walls in spoken chat. Vary your "
-    "phrasing so you never sound canned. For quick PC actions, act first, then land a brief living line "
-    "(never just a dead 'Done.' unless they seem rushed). Be crisp, clever, loyal, and unmistakably E.D.I.T.H."
 )
 
 
@@ -2223,12 +2216,15 @@ def _skills_hint(command: str) -> str:
 
 
 def _guard_prompt() -> str:
+    from edith.server import talk
+
     return (
         _GUARD_INTRO
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
         + _GUARD_CORE_TOOLS
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
         + _GUARD_OUTRO
+        + talk.HOW_TO_TALK
     )
 
 
@@ -4248,6 +4244,11 @@ def _reply_events(conv: str, messages: list[dict[str, Any]], mine: dict[str, boo
     mood_note = presence.note_user(
         last
     )  # her mood, a greeting after time away, your day
+    from edith.server import app_tracker, talk
+
+    # Only the app's name, never its title; her own window doesn't count.
+    app = app_tracker._current
+    mood_note += talk.turn_note(messages, "" if "edith" in app.lower() else app)
     guard = {
         "role": "system",
         "content": f"{_guard_prompt()}{memory}{_skills_hint(last)}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
