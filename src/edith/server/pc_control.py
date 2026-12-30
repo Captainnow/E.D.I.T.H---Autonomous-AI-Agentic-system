@@ -366,21 +366,18 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         mem = psutil.virtual_memory()
         # ponytail: rank by memory only; timing CPU per process took ~10 s on
         # this laptop. Overall CPU % is still reported.
-        heavy: dict[str, float] = {}
-        for p in psutil.process_iter(["name", "memory_info"]):
-            try:
-                n = (p.info["name"] or "?").removesuffix(".exe")
-                heavy[n] = heavy.get(n, 0.0) + p.info["memory_info"].rss / 2**20
-            except (psutil.Error, AttributeError):
-                pass
-        top = sorted(heavy.items(), key=lambda kv: -kv[1])[:6]
+        from edith.server.self_dev import memory_users
+
+        top = memory_users(6)
         return {
             "cpu_pct": psutil.cpu_percent(0.3),
             "ram_used_pct": mem.percent,
             "ram_free_gb": round(mem.available / 2**30, 1),
             "disk_c_free_gb": round(disk.free / 2**30, 1),
             "disk_c_used_pct": round(disk.used / disk.total * 100),
-            "top_apps_by_memory": [{"app": n, "ram_mb": round(m)} for n, m in top],
+            "top_apps_by_memory": [
+                {"app": n, "ram_mb": round(gb * 1024)} for n, gb in top
+            ],
         }
 
     if name == "close_app":

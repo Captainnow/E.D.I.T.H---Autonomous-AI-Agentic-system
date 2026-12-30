@@ -2149,6 +2149,9 @@ _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (sees the screen; never guess what's on it), "
     "media_control, set_brightness, files (find_files, open_file, move_file), read_clipboard, lock_pc and power. "
+    "To write a note, list, checklist or letter in Notepad, call write_note once with the whole finished "
+    "text; never open Notepad and type it. For a checklist of the PC's status, call system_status first, then "
+    "write one '[ ]' line per item: what to check, the real number now, and the one step that improves it. "
     "For anything on the PC no other tool covers (system details, files, network, settings, quick maths), "
     "use run_code with one short PowerShell command; it asks the user before changing anything. "
     "What was changed or upgraded in you, and how efficiently you're running: edith_upgrades. "
@@ -3387,6 +3390,13 @@ def _self_awareness() -> str:
     )
 
 
+# "Write a checklist of the current status in Notepad" is a request, not a question
+# about her own work.
+_NOT_WRITING = (
+    r"(?!.*\b(write|note ?pad|notes?|draft|type|prepare|create|send|check ?list)\b)"
+)
+
+
 def _self_dev_status(m: re.Match[str]) -> tuple[str, dict[str, Any]] | None:
     from edith.server import self_dev
 
@@ -3617,7 +3627,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     (
         # "what tests would you run on yourself?": describe them, don't start them
         re.compile(
-            r"(?!.*\b(progress|status|result|done|report|percent)\b)"
+            _NOT_WRITING + r"(?!.*\b(progress|status|result|done|report|percent)\b)"
             r"(?=.*\b(what|which|list|explain|describe)\b)"
             r"(?=.*\b(regression|tests?|checks?)\b).{5,300}",
             re.I | re.S,
@@ -3638,7 +3648,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     (
         # "what's the progress?", "is the test done?", "show me the report"
         re.compile(
-            r"(?!.*\b(run|start|begin)\b)"
+            _NOT_WRITING + r"(?!.*\b(run|start|begin)\b)"
             r"(?=.*\b(status|progress|report|how far|done yet|finished|result|percent)\b)"
             r".{3,150}",
             re.I | re.S,

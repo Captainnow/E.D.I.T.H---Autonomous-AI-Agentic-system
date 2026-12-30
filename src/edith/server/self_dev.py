@@ -423,6 +423,7 @@ def _build() -> None:
         _git("add", "-A", cwd=wt)
         _git("commit", "-qm", f"Self-dev: {_job['request'][:60]}", cwd=wt)
     _job["state"] = "done" if ok and approved else "failed"
+    _job["ended"] = time.time()
     _say(
         f"{'Done' if ok and approved else 'Finished, but it is not ready'}. "
         f"{' '.join(notes)} It's on branch {_job['branch']}, not pushed."
@@ -436,6 +437,7 @@ def _run(step) -> None:
         if _job.get("state") != "stopped":
             _job["state"] = "failed"
             _job["error"] = str(exc)
+            _job["ended"] = time.time()
             _say(f"Self-dev stopped: {exc}")
 
 
@@ -564,6 +566,7 @@ def apply(said: str) -> str:
         _job["branch"],
     )
     _job["state"] = "applied"
+    _job["ended"] = time.time()
     _save()
     try:  # every change goes in EDITH's own change log, so it can tell you about it
         from edith.server import self_report
@@ -755,7 +758,10 @@ def memory_users(limit: int = 3) -> list[tuple[str, float]]:
             if "edith" in line or "e.d.i.t.h" in line:
                 name = "EDITH"
         used[name] = used.get(name, 0.0) + info["memory_info"].rss / 2**30
+    if "svchost" in used:
+        used["Windows services"] = used.pop("svchost")
     system = {"System", "System Idle Process", "Registry", "Memory Compression"}
+    system.add("MemCompression")  # squeezed pages of other programs, not a program
     rows = [(n, gb) for n, gb in used.items() if n not in system]
     return sorted(rows, key=lambda r: r[1], reverse=True)[:limit]
 
@@ -837,7 +843,8 @@ def syscheck() -> str:
     return (
         f"System check: {overall}% healthy across {len(scored)} checks. "
         + (
-            f"Weakest is {weak['name'].lower()} at {weak['score']}%, {weak['detail']}."
+            f"Weakest is {weak['name'].lower()}, scoring {weak['score']} out of 100: "
+            f"{weak['detail']}."
             if weak["score"] < 60
             else "Everything looks good."
         )
@@ -848,7 +855,10 @@ def syscheck() -> str:
 def activity() -> str:
     """What EDITH is doing in the background right now, for its own prompt."""
     parts = []
-    if _job.get("state"):
+    # A job that failed or was applied is news for an hour, not for days.
+    ended = _job.get("state") in ("failed", "applied")
+    old = time.time() - _job.get("ended", _job.get("at", 0)) > 3600
+    if _job.get("state") and not (ended and old):
         parts.append(
             f"Self-dev job '{_job.get('request', '')[:80]}' is {_job['state']}"
             + (f" ({_job['error']})" if _job.get("error") else "")

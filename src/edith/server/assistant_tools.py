@@ -163,6 +163,14 @@ TOOLS = [
         ["number", "to_folder"],
     ),
     _fn(
+        "write_note",
+        "Write a note, list, checklist, letter or other text and show it in a new Notepad tab. "
+        "Give the whole finished text at once, with real line breaks. It is saved as a new file in "
+        "Documents\\EDITH Notes; nothing is typed and no open tab is touched.",
+        {"title": _S, "text": _S},
+        ["title", "text"],
+    ),
+    _fn(
         "read_clipboard",
         "Read the text the user copied (only when they ask about what they copied).",
     ),
@@ -585,6 +593,30 @@ def _roots(folder: str | None) -> list[Path]:
     return [r for r in roots if r.is_dir()]
 
 
+_WANTS_NOTE = (
+    r"\b(write|note(s|pad)?|list|check ?list|draft|letter|essay|report|plan|save|"
+    r"put|jot|document|summar\w+)\b|लिख|नोट"
+)
+
+
+def write_note(title: str, text: str) -> str:
+    """Save *text* as a new file and open it in Notepad (a new tab on Windows 11)."""
+    text = text.strip()
+    if not text:
+        return "There was no text to write."
+    name = re.sub(r"[^\w \-]", "", title).strip()[:60] or "Note"
+    folder = _HOME / "Documents" / "EDITH Notes"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, n = folder / f"{name}.txt", 2
+    while path.exists():  # never over an older note
+        path, n = folder / f"{name} {n}.txt", n + 1
+    path.write_text(text[:20000] + "\n", encoding="utf-8-sig")
+    subprocess.Popen(["notepad.exe", str(path)])
+    return (
+        f"Written and open in Notepad, saved as {path.name} in Documents, EDITH Notes."
+    )
+
+
 def find_files(name: str = "", kind: str = "", folder: str = "") -> list[Path]:
     words = [w for w in re.split(r"\W+", (name or "").lower()) if w]
     ext = "." + kind.strip(". ").lower() if kind and kind.strip(". ") else ""
@@ -878,6 +910,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             }
         os.startfile(str(p))  # noqa: S606 -- a non-executable file the user searched for
         return f"Opened {p.name}."
+
+    if name == "write_note":
+        if not _asked(said, _WANTS_NOTE):
+            return "Not done: the user didn't ask for anything to be written down."
+        return write_note(str(args.get("title", "")), str(args.get("text", "")))
 
     if name == "read_clipboard":
         if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
