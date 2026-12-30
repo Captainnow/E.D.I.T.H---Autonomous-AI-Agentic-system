@@ -8,13 +8,7 @@ Every module ported to Blood must show 0 different here before EDITH uses it.
 
 # ruff: noqa: E402, E501, E731, E741
 
-import os as _os
-import time as _time
-
-_os.environ["TZ"] = "Asia/Kolkata"  # the port is compared in Indian time
-if hasattr(_time, "tzset"):
-    _time.tzset()
-
+import datetime
 import importlib.util
 import pathlib
 import sys
@@ -62,6 +56,19 @@ safety = load("_py/server/edith_safety")
 percep = load("live/perception")
 memory = load("live/memory")
 presence = load("server/presence")
+
+
+class IndianTime(datetime.datetime):
+    """The port is compared in Indian time, whatever this PC's clock says. (Windows
+    doesn't understand TZ=Asia/Kolkata, so setting the zone isn't enough.)"""
+
+    @classmethod
+    def fromtimestamp(cls, t, tz=None):
+        zone = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        return datetime.datetime.fromtimestamp(t, zone).replace(tzinfo=None)
+
+
+presence.datetime = IndianTime
 import collections
 import json
 import os
