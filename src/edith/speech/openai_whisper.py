@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import os
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from edith.core.registry import SpeechRegistry
 from edith.speech._stubs import SpeechBackend, TranscriptionResult
 
-try:
-    from openai import OpenAI
-except ImportError:
-    OpenAI = None  # type: ignore[assignment, misc]
+
+def _client(**kwargs: Any) -> Any:
+    from openai import OpenAI as Client  # 780 modules: only when there is a key
+
+    return Client(**kwargs)
+
+
+OpenAI: Any = _client if importlib.util.find_spec("openai") else None
 
 
 @SpeechRegistry.register("openai")
@@ -23,7 +28,7 @@ class OpenAIWhisperBackend(SpeechBackend):
 
     def __init__(self, api_key: Optional[str] = None) -> None:
         self._api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
-        self._client: Optional[OpenAI] = None
+        self._client: Any = None
         if self._api_key and OpenAI is not None:
             self._client = OpenAI(api_key=self._api_key)
 

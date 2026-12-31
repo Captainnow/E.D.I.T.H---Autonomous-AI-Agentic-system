@@ -2,25 +2,40 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import tempfile
-from typing import List, Optional
+import threading
+from typing import Any, List, Optional
 
 from edith.core.registry import SpeechRegistry
 from edith.speech._stubs import Segment, SpeechBackend, TranscriptionResult
 
-try:
-    from faster_whisper import WhisperModel
-except ImportError:
-    WhisperModel = None  # type: ignore[assignment, misc]
-
-try:
-    import ctranslate2
-except ImportError:
-    ctranslate2 = None  # type: ignore[assignment]
-
 logger = logging.getLogger(__name__)
+
+# The desktop app has its own ears; the server needs Whisper only when the window asks
+# for it. So neither the library nor a model is loaded before the first recording, and
+# the model leaves again after this many quiet seconds.
+IDLE_S = 300.0
+
+
+def _new_model(*args: Any, **kwargs: Any) -> Any:
+    from edith.core.light_import import faster_whisper
+
+    return faster_whisper().WhisperModel(*args, **kwargs)
+
+
+class _CTranslate2:
+    def __getattr__(self, name: str) -> Any:
+        from edith.core.light_import import ctranslate2 as module
+
+        return getattr(module(), name)
+
+
+_INSTALLED = importlib.util.find_spec("faster_whisper") is not None
+WhisperModel: Any = _new_model if _INSTALLED else None
+ctranslate2: Any = _CTranslate2() if _INSTALLED else None
 
 
 @SpeechRegistry.register("faster-whisper")
@@ -38,7 +53,8 @@ class FasterWhisperBackend(SpeechBackend):
         self._model_size = model_size
         self._device = device
         self._compute_type = compute_type
-        self._model: Optional[WhisperModel] = None
+        self._model: Any = None
+        self._timer: Optional[threading.Timer] = None
         self._last_error: Optional[str] = None
 
     def _resolve_compute_type(self) -> str:
@@ -77,7 +93,17 @@ class FasterWhisperBackend(SpeechBackend):
         )
         return fallback
 
-    def _ensure_model(self) -> WhisperModel:
+    def _drop_when_idle(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(IDLE_S, self._drop)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _drop(self) -> None:
+        self._model = None
+
+    def _ensure_model(self) -> Any:
         """Lazy-load the Whisper model on first use."""
         if self._model is None:
             if WhisperModel is None:
@@ -93,6 +119,7 @@ class FasterWhisperBackend(SpeechBackend):
                 compute_type=compute_type,
             )
         self._last_error = None
+        self._drop_when_idle()
         return self._model
 
     def transcribe(
@@ -159,14 +186,13 @@ class FasterWhisperBackend(SpeechBackend):
         )
 
     def health(self) -> bool:
-        """Check if model is loaded or loadable."""
-        try:
-            self._ensure_model()
-            return True
-        except Exception as exc:
-            self._last_error = str(exc)
-            logger.debug("Faster-Whisper health check failed: %s", exc)
+        """Installed, and the last load (if any) worked. Never loads the model."""
+        if WhisperModel is None:
+            self._last_error = (
+                "faster-whisper is not installed. Install with: uv sync --extra desktop"
+            )
             return False
+        return self._last_error is None
 
     def last_error(self) -> Optional[str]:
         """Return the last model load or transcription error, if any."""

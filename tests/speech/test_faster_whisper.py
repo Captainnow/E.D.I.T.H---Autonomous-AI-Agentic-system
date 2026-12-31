@@ -169,6 +169,8 @@ def test_faster_whisper_health_captures_load_error():
         side_effect=RuntimeError("missing cublas64_12.dll"),
     ):
         backend = FasterWhisperBackend()
+        with pytest.raises(RuntimeError):
+            backend.transcribe(b"x")
         assert backend.health() is False
         assert "missing cublas64_12.dll" in (backend.last_error() or "")
 

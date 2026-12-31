@@ -260,7 +260,11 @@ def ensure_services() -> bool:
         log.info("Starting EDITH server%s", " with her window" if built else "")
         _CHILDREN.append(
             subprocess.Popen(
-                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "edith.cli"]
+                [
+                    str(ROOT / ".venv" / "Scripts" / "python.exe"),
+                    "-m",
+                    "edith.cli_serve",
+                ]
                 + ["serve", "--port", str(port)],
                 cwd=ROOT,
                 env=env,
@@ -827,8 +831,9 @@ class Ears:
         self.restart = threading.Event()
 
     def _models(self):
-        from faster_whisper import WhisperModel
+        from edith.core.light_import import faster_whisper
 
+        WhisperModel = faster_whisper().WhisperModel
         # No ready-made offline "EDITH" detector exists, so a tiny Whisper model checks the
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
         from edith.live.models import Lazy

@@ -21,8 +21,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,104 @@ def listen(host: str, port: int) -> socket.socket:
     return sock
 
 
+def page(static: Path, path: str) -> tuple[Path, str]:
+    """The file for *path* and how long the browser may keep it."""
+    file = (static / path.lstrip("/")).resolve()
+    if not (file.is_relative_to(static) and file.is_file()):
+        file = static / "index.html"  # a page address such as /edith
+    # Names under /assets carry a hash of their content: they never change.
+    keep = "max-age=31536000, immutable" if "/assets/" in path else "no-cache"
+    return file, keep
+
+
+def is_api(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in API_PATHS)
+
+
+class EarlyWindow:
+    """The page alone, on the window's port, while the server is still loading."""
+
+    def __init__(self, port: int, static: Path = STATIC) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        root = static.resolve()
+
+        class Handler(BaseHTTPRequestHandler):  # HTTP/1.0: every answer closes
+            def do_GET(self) -> None:  # noqa: N802
+                path = unquote(self.path.split("?", 1)[0])
+                if is_api(path):
+                    return self.answer(503, b"{}", "application/json", "no-store")
+                file, keep = page(root, path)
+                kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                self.answer(200, file.read_bytes(), kind, keep)
+
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.answer(503, b"{}", "application/json", "no-store")
+
+            def answer(self, status: int, body: bytes, kind: str, keep: str) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", keep)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, *_args: Any) -> None:
+                pass  # the window was closed mid-download
+
+        self.servers = []
+        for host in ("127.0.0.1", "::1"):
+            try:
+                sock = listen(host, port)
+            except OSError as exc:
+                logger.warning("Window port %d on %s: %s", port, host, exc)
+                continue
+            sock.setblocking(True)
+            sock.listen(128)
+            server = Server((host, port), Handler, bind_and_activate=False)
+            server.socket.close()
+            server.socket = sock
+            threading.Thread(
+                target=server.serve_forever, args=(0.1,), daemon=True, name="window"
+            ).start()
+            self.servers.append(server)
+
+    def hand_over(self) -> list[socket.socket]:
+        """Stop answering but keep listening: new requests wait for the server."""
+        for server in self.servers:
+            server.shutdown()
+            server.socket.setblocking(False)
+        return [server.socket for server in self.servers]
+
+
+_early: EarlyWindow | None = None
+
+
+def open_early(port: int) -> None:
+    global _early
+    _early = EarlyWindow(port)
+
+
+def window_sockets(port: int) -> list[socket.socket]:
+    """The window's listening sockets: the early page's if it is up, else new ones."""
+    if _early is not None and _early.servers:
+        return _early.hand_over()
+    out = []
+    for host in ("127.0.0.1", "::1"):
+        try:
+            out.append(listen(host, port))
+        except OSError as exc:
+            logger.warning("Window port %d on %s: %s", port, host, exc)
+    return out
+
+
 class WithWindow:
     """The API app, plus the built page for requests on the window port."""
 
@@ -113,15 +213,10 @@ class WithWindow:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = scope.get("path", "")
-        to_api = any(path == p or path.startswith(p + "/") for p in API_PATHS)
         ours = scope["type"] == "http" and (scope.get("server") or (0, 0))[1]
-        if ours != self.port or to_api or scope["method"] not in ("GET", "HEAD"):
+        if ours != self.port or is_api(path) or scope["method"] not in ("GET", "HEAD"):
             return await self.api(scope, receive, send)
         from starlette.responses import FileResponse
 
-        file = (self.static / path.lstrip("/")).resolve()
-        if not (file.is_relative_to(self.static) and file.is_file()):
-            file = self.static / "index.html"  # a page address such as /edith
-        # Names under /assets carry a hash of their content: they never change.
-        keep = "max-age=31536000, immutable" if "/assets/" in path else "no-cache"
+        file, keep = page(self.static, path)
         await FileResponse(file, headers={"Cache-Control": keep})(scope, receive, send)

@@ -5158,7 +5158,9 @@ async def edith_voice_learn(request: Request) -> dict[str, Any]:
     import asyncio
     import io
 
-    from faster_whisper.audio import decode_audio
+    from edith.core.light_import import faster_whisper
+
+    decode_audio = faster_whisper().decode_audio
 
     from edith import voice_id
 

@@ -48,13 +48,13 @@ def is_hindi(text: str) -> bool:
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
     """Metallic resonance + a second, slightly late voice + a faint digital buzz."""
-    from scipy.signal import butter, lfilter
-
     k = float(os.environ.get("EDITH_FX", "0")) if amount is None else amount
     x = audio.mean(axis=1) if audio.ndim > 1 else audio
     x = x.astype(np.float32)
     if k <= 0:
         return x
+    from scipy.signal import butter, lfilter  # slow to import: only for the effect
+
     d = int(sr * 0.0085)  # ~118 Hz comb = hollow metal-mask ring
     a = np.zeros(d + 1)
     a[0], a[d] = 1.0, -0.5
@@ -74,13 +74,12 @@ def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
 def warm() -> None:
     """Import the voice libraries in the background so the first reply isn't late.
 
-    scipy.signal alone took ~40 s to import on a busy PC, and the HUD waited on
-    it before speaking the first sentence after every server start.
+    scipy.signal alone took ~40 s to import on a busy PC, so it is loaded only when
+    the metallic effect (EDITH_FX) is on.
     """
 
     def load() -> None:
         import edge_tts  # noqa: F401
-        import scipy.signal  # noqa: F401
         import soundfile  # noqa: F401
 
     threading.Thread(target=load, name="edith-voice-warm", daemon=True).start()

@@ -1009,7 +1009,9 @@ async def transcribe_speech(request: Request):
     from edith import voice_id
 
     if voice_id.active():  # learned the owner's voice: ignore anyone else
-        from faster_whisper.audio import decode_audio
+        from edith.core.light_import import faster_whisper
+
+        decode_audio = faster_whisper().decode_audio
 
         clip = await asyncio.to_thread(decode_audio, io.BytesIO(audio_bytes))
         if not await asyncio.to_thread(voice_id.is_owner, clip):

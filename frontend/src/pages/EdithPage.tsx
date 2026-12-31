@@ -637,6 +637,8 @@ export function EdithPage() {
   // Her own phase in this window wins; the desktop app's wake-word voice fills in when this window is idle.
   const deskModeRef = useRef<Mode>('idle');
   // The desktop app's voice, for the orb and status while this window's own voice is idle.
+  const [online, setOnline] = useState(false); // has the server answered yet?
+  const onlineRef = useRef(false);
   const [deskPhase, setDeskPhase] = useState<Phase>('idle');
   const deskPhaseRef = useRef<Phase>('idle');
   const bedRef = useRef<() => void>(() => undefined);
@@ -1350,6 +1352,11 @@ export function EdithPage() {
       fetch(`${hub()}/v1/edith/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (d && !onlineRef.current) {
+            onlineRef.current = true;
+            setOnline(true);
+            void relink(); // the window opens before the server is ready: load the chat now
+          }
           // One core now (Stark Lens): a saved humanoid look is switched back off.
           if (d?.look === 'humanoid') setLook('orb');
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
@@ -1398,8 +1405,12 @@ export function EdithPage() {
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
     const id = setInterval(tick, 4000);
-    return () => clearInterval(id);
-  }, [announce, say]);
+    const soon = setInterval(() => (onlineRef.current ? clearInterval(soon) : tick()), 1000);
+    return () => {
+      clearInterval(id);
+      clearInterval(soon);
+    };
+  }, [announce, relink, say]);
 
   // Instant control channel: long-poll the server's Rust condvar so kill/interrupt
   // fired from the desktop app, hotkey, voice, or signal file stops the HUD in <5 ms
@@ -1796,7 +1807,7 @@ export function EdithPage() {
   const accent = ACCENTS[settings.accent].c;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
-    idle: 'Standby',
+    idle: online || onPhone() ? 'Standby' : 'Waking up',
     listening:
       now.getTime() < awakeUntil
         ? `Listening · ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`

@@ -11,8 +11,17 @@ Requires the ``colbert-ai`` and ``torch`` packages::
 
 from __future__ import annotations
 
+import importlib.util
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+
+if importlib.util.find_spec("colbert") is None:
+    # Checked first: importing PyTorch takes seconds, only to find ColBERT missing.
+    raise ImportError(
+        "The 'colbert-ai' package is required for the ColBERT "
+        "memory backend. Install it with:\n\n"
+        "    pip install colbert-ai\n"
+    )
 
 try:
     import torch  # noqa: F401

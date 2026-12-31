@@ -55,29 +55,16 @@ class QuietPolls(logging.Filter):
         return not (path in POLLED and isinstance(status, int) and status < 400)
 
 
-def _window_sockets(host: str, port: int, window: int) -> list[socket.socket] | None:
-    """The API's socket plus the window's port on both loopback addresses."""
-    from edith.server.hud_static import listen
-
-    api = listen(host, port)  # taken by another server: fail as before
-    extra = []
-    for loopback in ("127.0.0.1", "::1"):
-        try:
-            extra.append(listen(loopback, window))
-        except OSError as exc:
-            logging.getLogger(__name__).warning("Window port %d: %s", window, exc)
-    return [api, *extra]
-
-
 def run_server(app: Any, *, host: str, port: int, log_level: str = "info") -> None:
     # Set by the desktop app when the window's page is built and up to date.
     window = os.environ.get("EDITH_WINDOW_PORT", "")
     sockets = None
     if window.isdigit():
-        from edith.server.hud_static import WithWindow
+        from edith.server.hud_static import WithWindow, listen, window_sockets
 
         app = WithWindow(app, int(window))
-        sockets = _window_sockets(host, port, int(window))
+        # The API's own port only opens now, so an open port still means "ready".
+        sockets = [listen(host, port), *window_sockets(int(window))]
     config = uvicorn.Config(app, host=host, port=port, log_level=log_level)
     logging.getLogger("uvicorn.access").addFilter(
         QuietPolls()

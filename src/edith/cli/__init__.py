@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import click
@@ -96,7 +97,11 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
 
 
 cli.add_command(scan, "scan")
-if not _DATA_BOUNDARY_BOOTSTRAP:
+if os.environ.pop("EDITH_SERVE_ONLY", ""):  # set by edith.cli_serve
+    from edith.cli.serve import serve
+
+    cli.add_command(serve, "serve")
+elif not _DATA_BOUNDARY_BOOTSTRAP:
     from edith.cli._bootstrap import bootstrap_cmd
     from edith.cli.add_cmd import add
     from edith.cli.agent_cmd import agent
